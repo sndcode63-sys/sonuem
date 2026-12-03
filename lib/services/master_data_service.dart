@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:emtrack/services/api_constants.dart';
 import 'package:emtrack/services/global_logout_handler.dart';
 import 'package:emtrack/services/offline_hive_service.dart';
@@ -10,10 +11,40 @@ import 'package:http/http.dart' as http;
 class MasterDataService {
   static const _cacheDurationHours = 24;
 
+  Map<String, dynamic>? _readCachedMasterMap() {
+    final cachedJson = OfflineHiveService.getMasterDataJson();
+    if (cachedJson != null) {
+      try {
+        final jsonMap = jsonDecode(cachedJson);
+        final model = jsonMap['model'];
+        if (model is Map<String, dynamic> && model.isNotEmpty) {
+          return model;
+        }
+      } catch (_) {}
+    }
+    if (OfflineHiveService.hasMasterData()) {
+      final fromHive = _buildMapFromHive();
+      if ((fromHive['tireManufacturers'] as List).isNotEmpty ||
+          (fromHive['vehicleManufacturers'] as List).isNotEmpty ||
+          (fromHive['wearConditions'] as List).isNotEmpty) {
+        return fromHive;
+      }
+    }
+    return null;
+  }
+
   Future<Map<String, dynamic>> fetchMasterData({
     bool forceRefresh = false,
   }) async {
     if (!forceRefresh && _isCacheValid()) {
+      return _buildMapFromHive();
+    }
+
+    final results = await Connectivity().checkConnectivity();
+    final isOnline = results.any((r) => r != ConnectivityResult.none);
+    if (!isOnline) {
+      final cached = _readCachedMasterMap();
+      if (cached != null) return cached;
       return _buildMapFromHive();
     }
 
@@ -24,24 +55,8 @@ class MasterDataService {
 
       return data;
     } catch (e) {
-      final cachedJson = OfflineHiveService.getMasterDataJson();
-      if (cachedJson != null) {
-        try {
-          final jsonMap = jsonDecode(cachedJson);
-          final model = jsonMap['model'];
-          if (model is Map<String, dynamic> && model.isNotEmpty) {
-            return model;
-          }
-        } catch (jsonErr) {}
-      }
-      if (OfflineHiveService.hasMasterData()) {
-        final fromHive = _buildMapFromHive();
-        // Only use if has actual data
-        if ((fromHive['tireManufacturers'] as List).isNotEmpty ||
-            (fromHive['vehicleManufacturers'] as List).isNotEmpty) {
-          return fromHive;
-        }
-      }
+      final cached = _readCachedMasterMap();
+      if (cached != null) return cached;
       rethrow;
     }
   }
@@ -106,15 +121,18 @@ class MasterDataService {
     );
     final cookie = await SecureStorage.getCookie();
 
-    final response = await http.get(
-      url,
-      headers: {
-        'Content-Type': 'application/json',
-        'Cookie': ?cookie,
-      },
-    );
+    final response = await http
+        .get(
+          url,
+          headers: {
+            'Content-Type': 'application/json',
+            'Cookie': ?cookie,
+          },
+        )
+        .timeout(const Duration(seconds: 15));
 
     if (response.statusCode == 200) {
+      await OfflineHiveService.saveMasterDataJson(response.body);
       final json = jsonDecode(response.body);
       if (json['didError'] == true) {
         throw Exception(json['errorMessage'] ?? 'Unknown server error');

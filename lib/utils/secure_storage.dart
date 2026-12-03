@@ -30,9 +30,10 @@ class SecureStorage {
         final all = await _storage.readAll();
         _cache = Map<String, String?>.from(all);
         _cacheLoaded = true;
+        debugPrint('\x1B[36m[SS_TRACE] loadAll() OK (attempt $attempt, keys=${_cache.length})\x1B[0m');
         return;
       } catch (e) {
-        debugPrint('⚠️ [SecureStorage] loadAll error (attempt $attempt/3): $e');
+        debugPrint('\x1B[31m⚠️ [SecureStorage] loadAll error (attempt $attempt/3): $e\x1B[0m');
         if (attempt < 3) {
           await Future.delayed(Duration(milliseconds: 300 * attempt));
         }
@@ -52,6 +53,24 @@ class SecureStorage {
     try {
       await _storage.write(key: key, value: value);
     } catch (e) {
+      // iOS Keychain -25299 (errSecDuplicateItem): delete existing item and rewrite
+      final msg = e.toString();
+      if (msg.contains('-25299') || msg.contains('already exists')) {
+        try {
+          await _storage.delete(key: key);
+          await _storage.write(key: key, value: value);
+          return;
+        } catch (e2) {
+          try {
+            await _storage.delete(key: key, iOptions: const IOSOptions());
+            await _storage.write(key: key, value: value);
+            return;
+          } catch (e3) {
+            debugPrint('⚠️ [SecureStorage] _write retry error for key $key: $e3');
+            return;
+          }
+        }
+      }
       debugPrint('⚠️ [SecureStorage] _write error for key $key: $e');
     }
   }
@@ -356,10 +375,19 @@ class SecureStorage {
     ]);
   }
 
-  static Future<String?> getParentAccountName() async =>
-      _get('parent_account_name');
-  static Future<String?> getParentAccountId() async =>
-      _get('parent_account_id');
+  static Future<String?> getParentAccountName() async {
+    await ensureLoaded();
+    final v = _get('parent_account_name');
+    debugPrint('\x1B[33m[SS_TRACE] getParentAccountName() -> "$v"\x1B[0m');
+    return v;
+  }
+
+  static Future<String?> getParentAccountId() async {
+    await ensureLoaded();
+    final v = _get('parent_account_id');
+    debugPrint('\x1B[33m[SS_TRACE] getParentAccountId() -> "$v"\x1B[0m');
+    return v;
+  }
 
   // ─── LOCATION (global — current session) ───
   static Future<void> saveLocation({
@@ -372,8 +400,19 @@ class SecureStorage {
     ]);
   }
 
-  static Future<String?> getLocationName() async => _get('location_name');
-  static Future<String?> getLocationId()   async => _get('location_id');
+  static Future<String?> getLocationName() async {
+    await ensureLoaded();
+    final v = _get('location_name');
+    debugPrint('\x1B[33m[SS_TRACE] getLocationName() -> "$v"\x1B[0m');
+    return v;
+  }
+
+  static Future<String?> getLocationId() async {
+    await ensureLoaded();
+    final v = _get('location_id');
+    debugPrint('\x1B[33m[SS_TRACE] getLocationId() -> "$v"\x1B[0m');
+    return v;
+  }
 
   // ─── CLEAR LOCATION ───
   static Future<void> clearLocation() async {

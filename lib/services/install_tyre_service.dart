@@ -38,6 +38,7 @@ class InstallTyreService {
               currentPressure: (data['currentPressure'] as num?)?.toDouble(),
               currentHours: (data['currentHours'] as num?)?.toDouble(),
               currentMiles: (data['currentMiles'] as num?)?.toDouble(),
+              percentageWorn: (data['percentageWorn'] as num?)?.toDouble(),
               wearConditionId: data['wearConditionId'] is int
                   ? data['wearConditionId']
                   : int.tryParse(data['wearConditionId']?.toString() ?? ''),
@@ -85,6 +86,7 @@ class InstallTyreService {
         currentPressure: (data['currentPressure'] as num?)?.toDouble(),
         currentHours: (data['currentHours'] as num?)?.toDouble(),
         currentMiles: (data['currentMiles'] as num?)?.toDouble(),
+        percentageWorn: (data['percentageWorn'] as num?)?.toDouble(),
         wearConditionId: data['wearConditionId'] is int
             ? data['wearConditionId']
             : int.tryParse(data['wearConditionId']?.toString() ?? ''),

@@ -1,9 +1,9 @@
 class ApiConstants {
     static const String baseUrl =
-        // "https://emtrackotrapi.azurewebsites.net";
+        "https://emtrackotrapi.azurewebsites.net";
         // "https://emtrackotrapi-dev.azurewebsites.net";
 
-    "https://emtrackotrapi-staging.azurewebsites.net";
+    // "https://emtrackotrapi-staging.azurewebsites.net";
 
     // ================= AUTH =================
     static const String login  = "/Auth/Login";
@@ -44,21 +44,11 @@ class ApiConstants {
     // ================= INSPECTION =================
     static const String inspectTire          = "/api/Inspection/InspectTire";
     static const String removeTire           = "/api/Inspection/RemoveTire";
-    // ---- CreateImages APIs (multipart/form-data, field: imgsrc) ----
-    // Per "EmTrack - CreateImages APIs" doc:
-    //   Tire/CreateImages        -> tireId       (tire create / edit)
-    //   Vehicle/CreateImages     -> vehicleId    (vehicle create / update / vehicle inspection screen)
-    //   Inspection/CreateImages  -> inspectionId (tyre inspection / tyre removal)
-    //   MasterData/CreateImages  -> (no id)      (customer logo)
     static const String createTireImages       = "/api/Tire/CreateImages";
     static const String createVehicleImages    = "/api/Vehicle/CreateImages";
     static const String createInspectionImages = "/api/Inspection/CreateImages";
     static const String createCustomerLogo     = "/api/MasterData/CreateImages";
     static const String listInspectionImages = "/api/Inspection/ListImages";
-
-    // Inspection Approval Flow (Step 3 & 5) ----------------------------
-    // Non-Approver (isApprover = false/null) submits inspection here ->
-    // goes into "Pending" state, waits for an Approver.
     static const String saveVehicleFootPrintDetailsTemp =
         "/api/Inspection/SaveVehicleFootPrintDetails_Temp";
     // Approver (isApprover = true) submits/approves/rejects here directly.

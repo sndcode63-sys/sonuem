@@ -117,6 +117,7 @@ class VehicleInspeService {
   // ═══════════════════════════════════════════════════════════
   Future<InspectionSubmitResult> submitApprovalFlowInspection(
       Map<String, dynamic> body) async {
+    OfflineHiveService.sanitizePayloadOriginalTread(body);
     final isOnline = await _isOnline();
 
     final url = Uri.parse(
@@ -199,6 +200,7 @@ class VehicleInspeService {
   // ═══════════════════════════════════════════════════════════
   Future<InspectionSubmitResult> submitDirectInspection(
       Map<String, dynamic> body) async {
+    OfflineHiveService.sanitizePayloadOriginalTread(body);
     final isOnline = await _isOnline();
 
     final url = Uri.parse(

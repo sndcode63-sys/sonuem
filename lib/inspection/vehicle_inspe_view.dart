@@ -298,11 +298,26 @@ class _VehicleInspeViewState extends State<VehicleInspeView> {
                 style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
               ),
               const SizedBox(height: 8),
-              TextField(
+              Obx(() => TextField(
                 controller: c.commentsCtrl,
                 maxLength: 200,
-                readOnly: false,
+                readOnly: c.isCommentBlocked.value,
                 maxLines: 3,
+                onTap: () async {
+                  final allowed = await PendingInspectionGuard.canProceed(
+                    vehicleId: int.tryParse(c.vehicleId.value),
+                    vehicleNumber: c.vehicleNumberCtrl.text,
+                    action: PendingBlockedAction.inspection,
+                  );
+                  if (!allowed) {
+                    c.isCommentBlocked.value = true;
+                    if (context.mounted) {
+                      FocusScope.of(context).unfocus();
+                    }
+                  } else {
+                    c.isCommentBlocked.value = false;
+                  }
+                },
                 decoration: InputDecoration(
                   filled: true,
                   fillColor: Colors.white,
@@ -320,7 +335,7 @@ class _VehicleInspeViewState extends State<VehicleInspeView> {
                     borderSide: BorderSide(color: Colors.red, width: 2),
                   ),
                 ),
-              ),
+              )),
 
               // ─── VEHICLE DIAGRAM HEADER ────────────────────────────────────
               Text(
@@ -456,6 +471,7 @@ class _VehicleInspeViewState extends State<VehicleInspeView> {
                               );
                               if (result == true) {
                                 c.tires.refresh();
+                                await c.loadInspectedTyreImages();
                               }
                             },
                             icon: const Icon(
@@ -599,29 +615,6 @@ class _VehicleInspeViewState extends State<VehicleInspeView> {
                                         ),
                                       ),
                                     ],
-                                  ),
-                                ),
-                                Positioned(
-                                  top: -6,
-                                  right: -6,
-                                  child: GestureDetector(
-                                    onTap: () {
-                                      DialogHelper.showConfirm(
-                                        title: t.confirmRemove,
-                                        message: t.areYouSureRemoveImage,
-                                        confirmText: t.yes,
-                                        cancelText: t.no,
-                                        onConfirm: () => c.deleteInspectedTyreImage(i),
-                                      );
-                                    },
-                                    child: Container(
-                                      padding: const EdgeInsets.all(6),
-                                      decoration: const BoxDecoration(
-                                        color: Colors.red,
-                                        shape: BoxShape.circle,
-                                      ),
-                                      child: const Icon(Icons.close, size: 18, color: Colors.white),
-                                    ),
                                   ),
                                 ),
                               ],

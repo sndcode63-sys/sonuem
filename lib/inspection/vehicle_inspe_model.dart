@@ -242,13 +242,17 @@ class InstalledTire {
             json['percentWorn'] ??
             json['Percentage']) as num?;
     double resolvedPercent = 0.0;
-    if (rawPercent != null && rawPercent >= 0) {
+    if (origTread > 0 && currTread > 0) {
+      if (currTread >= origTread) {
+        resolvedPercent = 0.0;
+      } else {
+        final double denominator = (origTread - removeAt) > 0 ? (origTread - removeAt) : origTread;
+        final double effRemoveAt = (origTread - removeAt) > 0 ? removeAt : 0.0;
+        resolvedPercent = ((1 - (currTread - effRemoveAt) / denominator) * 100)
+            .clamp(0.0, 100.0);
+      }
+    } else if (rawPercent != null && rawPercent >= 0) {
       resolvedPercent = rawPercent.toDouble().clamp(0.0, 100.0);
-    } else if (origTread > 0 && currTread > 0) {
-      final double denominator = (origTread - removeAt) > 0 ? (origTread - removeAt) : origTread;
-      final double effRemoveAt = (origTread - removeAt) > 0 ? removeAt : 0.0;
-      resolvedPercent = ((1 - (currTread - effRemoveAt) / denominator) * 100)
-          .clamp(0.0, 100.0);
     }
 
     return InstalledTire(
@@ -275,8 +279,8 @@ class InstalledTire {
       outsideTread: (json['outsideTread'] as num?)?.toDouble(),
       middleTread: (json['middleTread'] as num?)?.toDouble(),
       insideTread: (json['insideTread'] as num?)?.toDouble(),
-      originalTread: (json['originalTread'] as num?)?.toDouble(),
-      removeAt: (json['removeAt'] as num?)?.toDouble(),
+      originalTread: ((json['originalTread'] ?? json['OriginalTread']) as num?)?.toDouble(),
+      removeAt: ((json['removeAt'] ?? json['RemoveAt']) as num?)?.toDouble(),
       comments: json['comments'],
       inspectionDate: json['inspectionDate'],
       mileageType: json['mileageType'],

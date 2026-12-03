@@ -135,8 +135,12 @@ class AuthController extends GetxController {
     final currentParentId = await SecureStorage.getParentAccountId();
     final currentLocationId = await SecureStorage.getLocationId();
     final serverAlreadyRestored =
-        (currentParentId != null && currentParentId.isNotEmpty) ||
-            (currentLocationId != null && currentLocationId.isNotEmpty);
+        (currentParentId != null &&
+                currentParentId.isNotEmpty &&
+                currentParentId != '0') &&
+            (currentLocationId != null &&
+                currentLocationId.isNotEmpty &&
+                currentLocationId != '0');
 
     if (serverAlreadyRestored) {
       return;

@@ -48,19 +48,7 @@ class UserManagementListService {
     }
   }
 
-  /// Set/unset a user as an Approver (Inspection Approval Flow).
-  ///
-  /// Fired when the "Approve for Inspection" checkbox is toggled for an
-  /// EMTUSER in the User Management list under a Parent Account. Persists
-  /// `isApprover` for that user via the dedicated user-update endpoint:
-  ///
-  ///   PUT /api/UserProfile/Update
-  ///
-  /// NOTE: this endpoint returns 405 Method Not Allowed on POST — the
-  /// backend expects PUT for "Update" style routes (POST is reserved for
-  /// Create). This is the same user record identified by `userId`, so the
-  /// full profile is sent back with only `isApprover` flipped (checked =
-  /// true, unchecked = false).
+
   Future<bool> updateApproverStatus(UserlListModel user, bool isApprover) async {
     final url = '${ApiConstants.baseUrl}${ApiConstants.updateUserProfile}';
 
@@ -96,11 +84,7 @@ class UserManagementListService {
             'userId=${user.userId}: $response',
       );
 
-      // Many "Update" endpoints reply 200 with either an empty body, the
-      // updated object, or a { message: ... } wrapper — unlike Create/
-      // Delete, absence of "message" alone doesn't mean failure here.
-      // Only treat it as a failure when the response explicitly carries
-      // an error indicator.
+
       final errorMessage = response["errorMessage"] ?? response["error"];
       final hasErrorMessage =
           errorMessage != null && errorMessage.toString().trim().isNotEmpty;

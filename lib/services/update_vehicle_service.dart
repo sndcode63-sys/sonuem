@@ -71,9 +71,17 @@ class UpdateVehicleService {
       }
     }
 
+    final inspCached = OfflineHiveService.getInspectionCache(vehicleId.toString());
+    if (inspCached != null) {
+      try {
+        final jsonResp = jsonDecode(inspCached);
+        if (jsonResp is Map && jsonResp['model'] is Map<String, dynamic>) {
+          return VehicleModel.fromJson(jsonResp['model'] as Map<String, dynamic>);
+        }
+      } catch (_) {}
+    }
 
-
-    return null;
+    return _buildVehicleFromHive(vehicleId);
   }
 
   static Future<bool> _isOnline() async {

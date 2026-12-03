@@ -2,6 +2,7 @@ import 'package:emtrack/controllers/home_controller.dart';
 import 'package:emtrack/inspection/vehicle_inspe_controller.dart';
 import 'package:emtrack/inspection/vehicle_inspe_model.dart';
 import 'package:emtrack/services/role_service.dart';
+import '../services/offline_hive_service.dart';
 import 'package:emtrack/utils/secure_storage.dart';
 import 'package:emtrack/views/inspect_tyre_view.dart';
 import 'package:emtrack/views/search_install_view.dart';
@@ -50,6 +51,7 @@ String _canonicalTread(dynamic val) {
   if (val == null) return '';
   final d = double.tryParse(val.toString());
   if (d == null) return val.toString();
+  if (d <= 0) return '0';
   return _fmt(MeasurementHelper.toDisplayTread(d, sourceUnit: 'Metric'));
 }
 
@@ -59,6 +61,7 @@ String _canonicalDistance(dynamic val, {dynamic tireId}) {
   if (val == null) return '';
   final d = double.tryParse(val.toString());
   if (d == null) return val.toString();
+  if (d <= 0) return '0';
   final rawMiles = tireId != null ? TyreUnitHistory.getRawMiles(tireId) : null;
   final savedUnit = tireId != null ? TyreUnitHistory.getDistanceUnit(tireId) : null;
   final base = (rawMiles != null && rawMiles > 0) ? rawMiles : d;
@@ -70,11 +73,12 @@ String _canonicalDistance(dynamic val, {dynamic tireId}) {
 
 double _convertPressure(double value, dynamic tireId) {
   final savedUnit = tireId != null ? TyreUnitHistory.getPressureUnit(tireId) : null;
-  final String sourceUnit = (savedUnit != null && savedUnit.isNotEmpty) ? savedUnit : 'PSI';
-  return MeasurementHelper.toDisplayPressure(value, sourceUnit: sourceUnit);
+  if (savedUnit == null || savedUnit.isEmpty) return value;
+  return MeasurementHelper.toDisplayPressure(value, sourceUnit: savedUnit);
 }
 
 double? _rawBasedPressure(InstalledTire tire) {
+  if ((tire.currentPressure ?? 0.0) <= 0) return null;
   final id = tire.tireId;
   final sn = tire.tireSerialNo;
   final bool hasSn = sn != null && sn.isNotEmpty;
@@ -94,6 +98,7 @@ String _fmt(dynamic val, {String? unitType}) {
   if (val == null) return '';
   final d = double.tryParse(val.toString());
   if (d == null) return val.toString();
+  if (d <= 0) return '0';
   return d.round().toString();
 }
 
@@ -102,6 +107,7 @@ String _fmtDistance(dynamic val, {dynamic tireId, String? tireMileageType}) {
   if (val == null) return '';
   final d = double.tryParse(val.toString());
   if (d == null) return val.toString();
+  if (d <= 0) return '0';
 
   final double? rawMiles = tireId != null ? TyreUnitHistory.getRawMiles(tireId) : null;
   final double baseDistance = (rawMiles != null && rawMiles > 0) ? rawMiles : d;
@@ -130,6 +136,7 @@ String _fmtTread(dynamic val, {String? mileageType, dynamic tireId, String? seri
   if (val == null) return '';
   final d = double.tryParse(val.toString());
   if (d == null) return val.toString();
+  if (d <= 0) return '0';
 
   // If raw readings are cached locally for this tyre, convert from their recorded unit to active unit
   if (tireId != null || (serialNo != null && serialNo.isNotEmpty)) {
@@ -692,13 +699,42 @@ class _FilledTyre extends StatelessWidget {
     int pct = 0;
       final treadSrc = (tire.tireId != null ? TyreUnitHistory.getTreadUnit(tire.tireId) : null) ??
           (tire.tireSerialNo != null ? TyreUnitHistory.getTreadUnit(tire.tireSerialNo!) : null);
-      final double rawOrig = tire.originalTread ?? 0.0;
-      final double rawRem = tire.removeAt ?? 0.0;
-      final double curr = tire.middleTread ?? tire.currentTreadDepth ?? tire.outsideTread ?? 0.0;
+      final hiveT = tire.tireId != null ? OfflineHiveService.getTyreById(tire.tireId!) : null;
+      final double rawOrig = (tire.originalTread != null && tire.originalTread! > 0)
+          ? tire.originalTread!
+          : (hiveT?.originalTread ?? 0.0);
+      final double rawRem = (tire.removeAt != null && tire.removeAt! > 0)
+          ? tire.removeAt!
+          : (hiveT?.removeAt ?? 0.0);
+      final double _to = tire.outsideTread ?? 0.0;
+      final double _tm = tire.middleTread ?? 0.0;
+      final double _ti = tire.insideTread ?? 0.0;
+      final double _ctd = tire.currentTreadDepth ?? 0.0;
+      final double rawCurr = (_to > 0 && _tm > 0 && _ti > 0)
+          ? (_to + _tm + _ti) / 3
+          : ((_to > 0 && _ti > 0)
+              ? (_to + _ti) / 2
+              : (_ctd > 0 ? _ctd : (_tm > 0 ? _tm : (_to > 0 ? _to : _ti))));
+      final double? _hOut = tire.tireId != null
+          ? TyreUnitHistory.getRawOutside(tire.tireId)
+          : (tire.tireSerialNo != null ? TyreUnitHistory.getRawOutside(tire.tireSerialNo!) : null);
+      final double? _hMid = tire.tireId != null
+          ? TyreUnitHistory.getRawMiddle(tire.tireId)
+          : (tire.tireSerialNo != null ? TyreUnitHistory.getRawMiddle(tire.tireSerialNo!) : null);
+      final double? _hIn = tire.tireId != null
+          ? TyreUnitHistory.getRawInside(tire.tireId)
+          : (tire.tireSerialNo != null ? TyreUnitHistory.getRawInside(tire.tireSerialNo!) : null);
+      final List<double> _hPos = [_hOut, _hMid, _hIn].whereType<double>().where((v) => v > 0).toList();
+      final double? histCurr = _hPos.isNotEmpty
+          ? _hPos.reduce((a, b) => a + b) / _hPos.length
+          : null;
+      final double curr = (rawCurr > 0 && histCurr != null && histCurr > 0)
+          ? MeasurementHelper.toDisplayTread(histCurr, sourceUnit: treadSrc)
+          : rawCurr;
       final double orig = MeasurementHelper.toDisplayTread(rawOrig, sourceUnit: treadSrc);
       final double rem = MeasurementHelper.toDisplayTread(rawRem, sourceUnit: treadSrc);
 
-      if (orig > 0 && curr > 0) {
+      if (orig > 0 && curr > 0 && treadSrc != null && (histCurr != null || tire.percentageWorn == null)) {
         if (curr >= orig) {
           pct = 0;
         } else {
@@ -708,6 +744,14 @@ class _FilledTyre extends StatelessWidget {
         }
       } else if (tire.percentageWorn != null && tire.percentageWorn! >= 0) {
         pct = tire.percentageWorn!.round().clamp(0, 100);
+      } else if (orig > 0 && curr > 0) {
+        if (curr >= orig) {
+          pct = 0;
+        } else {
+          final double denom = (orig - rem) > 0 ? (orig - rem) : orig;
+          final double effRem = (orig - rem) > 0 ? rem : 0.0;
+          pct = ((1 - (curr - effRem) / denom) * 100).round().clamp(0, 100);
+        }
       } else if (tire.tireId != null && TyreUnitHistory.getPercentageWorn(tire.tireId) != null && TyreUnitHistory.getPercentageWorn(tire.tireId)! >= 0) {
         pct = TyreUnitHistory.getPercentageWorn(tire.tireId)!.round().clamp(0, 100);
       } else if (tire.tireSerialNo != null && TyreUnitHistory.getPercentageWorn(tire.tireSerialNo!) != null && TyreUnitHistory.getPercentageWorn(tire.tireSerialNo!)! >= 0) {
@@ -891,13 +935,42 @@ class _FilledTyreDual extends StatelessWidget {
     int pct = 0;
       final treadSrc = (tire.tireId != null ? TyreUnitHistory.getTreadUnit(tire.tireId) : null) ??
           (tire.tireSerialNo != null ? TyreUnitHistory.getTreadUnit(tire.tireSerialNo!) : null);
-      final double rawOrig = tire.originalTread ?? 0.0;
-      final double rawRem = tire.removeAt ?? 0.0;
-      final double curr = tire.middleTread ?? tire.currentTreadDepth ?? tire.outsideTread ?? 0.0;
+      final hiveT = tire.tireId != null ? OfflineHiveService.getTyreById(tire.tireId!) : null;
+      final double rawOrig = (tire.originalTread != null && tire.originalTread! > 0)
+          ? tire.originalTread!
+          : (hiveT?.originalTread ?? 0.0);
+      final double rawRem = (tire.removeAt != null && tire.removeAt! > 0)
+          ? tire.removeAt!
+          : (hiveT?.removeAt ?? 0.0);
+      final double _to = tire.outsideTread ?? 0.0;
+      final double _tm = tire.middleTread ?? 0.0;
+      final double _ti = tire.insideTread ?? 0.0;
+      final double _ctd = tire.currentTreadDepth ?? 0.0;
+      final double rawCurr = (_to > 0 && _tm > 0 && _ti > 0)
+          ? (_to + _tm + _ti) / 3
+          : ((_to > 0 && _ti > 0)
+              ? (_to + _ti) / 2
+              : (_ctd > 0 ? _ctd : (_tm > 0 ? _tm : (_to > 0 ? _to : _ti))));
+      final double? _hOut = tire.tireId != null
+          ? TyreUnitHistory.getRawOutside(tire.tireId)
+          : (tire.tireSerialNo != null ? TyreUnitHistory.getRawOutside(tire.tireSerialNo!) : null);
+      final double? _hMid = tire.tireId != null
+          ? TyreUnitHistory.getRawMiddle(tire.tireId)
+          : (tire.tireSerialNo != null ? TyreUnitHistory.getRawMiddle(tire.tireSerialNo!) : null);
+      final double? _hIn = tire.tireId != null
+          ? TyreUnitHistory.getRawInside(tire.tireId)
+          : (tire.tireSerialNo != null ? TyreUnitHistory.getRawInside(tire.tireSerialNo!) : null);
+      final List<double> _hPos = [_hOut, _hMid, _hIn].whereType<double>().where((v) => v > 0).toList();
+      final double? histCurr = _hPos.isNotEmpty
+          ? _hPos.reduce((a, b) => a + b) / _hPos.length
+          : null;
+      final double curr = (rawCurr > 0 && histCurr != null && histCurr > 0)
+          ? MeasurementHelper.toDisplayTread(histCurr, sourceUnit: treadSrc)
+          : rawCurr;
       final double orig = MeasurementHelper.toDisplayTread(rawOrig, sourceUnit: treadSrc);
       final double rem = MeasurementHelper.toDisplayTread(rawRem, sourceUnit: treadSrc);
 
-      if (orig > 0 && curr > 0) {
+      if (orig > 0 && curr > 0 && treadSrc != null && (histCurr != null || tire.percentageWorn == null)) {
         if (curr >= orig) {
           pct = 0;
         } else {
@@ -907,6 +980,14 @@ class _FilledTyreDual extends StatelessWidget {
         }
       } else if (tire.percentageWorn != null && tire.percentageWorn! >= 0) {
         pct = tire.percentageWorn!.round().clamp(0, 100);
+      } else if (orig > 0 && curr > 0) {
+        if (curr >= orig) {
+          pct = 0;
+        } else {
+          final double denom = (orig - rem) > 0 ? (orig - rem) : orig;
+          final double effRem = (orig - rem) > 0 ? rem : 0.0;
+          pct = ((1 - (curr - effRem) / denom) * 100).round().clamp(0, 100);
+        }
       } else if (tire.tireId != null && TyreUnitHistory.getPercentageWorn(tire.tireId) != null && TyreUnitHistory.getPercentageWorn(tire.tireId)! >= 0) {
         pct = TyreUnitHistory.getPercentageWorn(tire.tireId)!.round().clamp(0, 100);
       } else if (tire.tireSerialNo != null && TyreUnitHistory.getPercentageWorn(tire.tireSerialNo!) != null && TyreUnitHistory.getPercentageWorn(tire.tireSerialNo!)! >= 0) {

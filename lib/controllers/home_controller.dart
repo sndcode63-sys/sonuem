@@ -408,7 +408,7 @@ class HomeController extends GetxController {
   }
 
   Future<void> _loadFromSecureStorage() async {
-    await SecureStorage.loadAll();
+    await SecureStorage.ensureLoaded();
 
     if (Get.isRegistered<AuthController>()) {
       await Get.find<AuthController>().loadLocalUser();
@@ -467,12 +467,14 @@ class HomeController extends GetxController {
       final cookie = await SecureStorage.getCookie();
       if (cookie == null || cookie.isEmpty) return;
 
+      debugPrint('\x1B[34m[HOME_TRACE] _backgroundRefresh() START\x1B[0m');
       final results = await Future.wait([
         HomeService.fetchHomeData(),
         HomeService.fetchReportDashboardHomeData(),
       ]);
 
       final dash = results[1] as DashboardModel?;
+      debugPrint('\x1B[32m[HOME_TRACE] _backgroundRefresh() dash=${dash != null} vehicles=${dash?.vehicleCount} tyres=${dash?.totalTiresCount}\x1B[0m');
       if (dash != null) {
         homeCount.value = dash;
         final baseVehicle = dash.vehicleCount ?? 0;
@@ -485,10 +487,11 @@ class HomeController extends GetxController {
 
         vehicleCount.value = baseVehicle + _getPendingOfflineVehicleCount();
         tyreCount.value = baseTyre + _getPendingOfflineTyreCount();
-        _updateHomeDataCounts();
       }
 
       await _refreshLastInspectionDate();
+      _updateHomeDataCounts();
+      debugPrint('\x1B[36m[HOME_TRACE] _backgroundRefresh() DONE account=${selectedParentAccountName.value} loc=${selectedLocationName.value} V=${vehicleCount.value} T=${tyreCount.value}\x1B[0m');
 
       MasterDataService()
           .fetchMasterData(forceRefresh: true)

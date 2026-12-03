@@ -45,13 +45,14 @@ class TyreUnitHistory {
     String? treadUnit,
     String? pressureUnit,
     String? distanceUnit,
+    bool allowZero = false,
   }) {
     if (tireId == null) return;
-    if (outside != null && outside > 0) _box.put(_rawOutsideKey(tireId), outside.toDouble());
-    if (middle != null && middle > 0) _box.put(_rawMiddleKey(tireId), middle.toDouble());
-    if (inside != null && inside > 0) _box.put(_rawInsideKey(tireId), inside.toDouble());
-    if (pressure != null && pressure > 0) _box.put(_rawPressureKey(tireId), pressure.toDouble());
-    if (miles != null && miles > 0) _box.put(_rawMilesKey(tireId), miles.toDouble());
+    if (outside != null && (allowZero ? outside >= 0 : outside > 0)) _box.put(_rawOutsideKey(tireId), outside.toDouble());
+    if (middle != null && (allowZero ? middle >= 0 : middle > 0)) _box.put(_rawMiddleKey(tireId), middle.toDouble());
+    if (inside != null && (allowZero ? inside >= 0 : inside > 0)) _box.put(_rawInsideKey(tireId), inside.toDouble());
+    if (pressure != null && (allowZero ? pressure >= 0 : pressure > 0)) _box.put(_rawPressureKey(tireId), pressure.toDouble());
+    if (miles != null && (allowZero ? miles >= 0 : miles > 0)) _box.put(_rawMilesKey(tireId), miles.toDouble());
     if (percentageWorn != null && percentageWorn >= 0) _box.put(_pctKey(tireId), percentageWorn.toDouble());
     if (treadUnit != null && treadUnit.isNotEmpty) recordTreadUnit(tireId, treadUnit);
     if (pressureUnit != null && pressureUnit.isNotEmpty) recordPressureUnit(tireId, pressureUnit);
@@ -147,7 +148,7 @@ class TyreUnitHistory {
     final double curTo = (outside != null && outside > 0) ? outside.toDouble() : (getRawOutside(tireId) ?? 0.0);
     final double curTm = (middle != null && middle > 0) ? middle.toDouble() : (getRawMiddle(tireId) ?? 0.0);
     final double curTi = (inside != null && inside > 0) ? inside.toDouble() : (getRawInside(tireId) ?? 0.0);
-    final double curP = (pressure != null && pressure > 0) ? pressure.toDouble() : (getRawPressure(tireId) ?? 0.0);
+    final double curP = (pressure != null && pressure >= 0) ? pressure.toDouble() : (getRawPressure(tireId) ?? 0.0);
     final double curM = (miles != null && miles > 0) ? miles.toDouble() : (getRawMiles(tireId) ?? 0.0);
     final double curPct = (percentageWorn != null && percentageWorn >= 0) ? percentageWorn.toDouble() : (getPercentageWorn(tireId) ?? 0.0);
     final String curTu = (treadUnit != null && treadUnit.isNotEmpty) ? treadUnit : (getTreadUnit(tireId) ?? '');
@@ -157,7 +158,7 @@ class TyreUnitHistory {
     if (curTo > 0) _box.put(_bakOutsideKey(tireId), curTo);
     if (curTm > 0) _box.put(_bakMiddleKey(tireId), curTm);
     if (curTi > 0) _box.put(_bakInsideKey(tireId), curTi);
-    if (curP > 0) _box.put(_bakPressureKey(tireId), curP);
+    if (curP >= 0) _box.put(_bakPressureKey(tireId), curP);
     if (curM > 0) _box.put(_bakMilesKey(tireId), curM);
     if (curPct >= 0) _box.put(_bakPctKey(tireId), curPct);
     if (curTu.isNotEmpty) _box.put(_bakTreadUnitKey(tireId), curTu);
@@ -238,6 +239,39 @@ class TyreUnitHistory {
     _box.delete(_rawPressureKey(tireId));
     _box.delete(_rawMilesKey(tireId));
     _box.delete(_pctKey(tireId));
+  }
+
+  /// Migrates all unit history & raw readings from an offline negative tempId
+  /// to the server-assigned positive realId after sync.
+  static void migrateTempId(dynamic tempId, dynamic realId) {
+    if (tempId == null || realId == null) return;
+    final keys = [
+      _distanceKey,
+      _treadKey,
+      _pressureKey,
+      _pctKey,
+      _rawOutsideKey,
+      _rawMiddleKey,
+      _rawInsideKey,
+      _rawPressureKey,
+      _rawMilesKey,
+      _bakOutsideKey,
+      _bakMiddleKey,
+      _bakInsideKey,
+      _bakPressureKey,
+      _bakMilesKey,
+      _bakPctKey,
+      _bakTreadUnitKey,
+      _bakPressUnitKey,
+      _bakDistUnitKey,
+      _bakDispositionKey,
+    ];
+    for (final fn in keys) {
+      final val = _box.get(fn(tempId));
+      if (val != null) {
+        _box.put(fn(realId), val);
+      }
+    }
   }
 }
 

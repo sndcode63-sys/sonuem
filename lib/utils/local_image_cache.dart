@@ -49,9 +49,21 @@ class LocalImageCache {
     try {
       final key = 'local_img_cache_${url.hashCode.abs()}';
       HivePref.box.put(key, localPath);
+      HivePref.box.put('uploaded_local_img_${localPath.hashCode.abs()}', true);
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString(key, localPath);
     } catch (_) {}
+  }
+
+  /// Returns true if this local file path was already uploaded & associated with a remote URL.
+  static bool isLocalAlreadyUploaded(String localPath) {
+    if (localPath.isEmpty || localPath.startsWith('http')) return false;
+    if (_memoryMap.values.contains(localPath)) return true;
+    try {
+      return HivePref.box.get('uploaded_local_img_${localPath.hashCode.abs()}') == true;
+    } catch (_) {
+      return false;
+    }
   }
 
   /// Safe check if a File object exists and has non-zero size without throwing FileSystemException.

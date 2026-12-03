@@ -30,7 +30,9 @@ import '../utils/local_image_cache.dart';
 import '../utils/network_helper.dart';
 import '../services/tyre_service.dart';
 import '../utils/global_state_referesh.dart';
+import '../utils/pending_inspection_guard.dart';
 import '../controllers/inspect_tyre_controller.dart';
+import '../services/image_upload_service.dart';
 
 class IWVehicleInspectionScreen extends StatefulWidget {
   final String vehicleId;
@@ -81,12 +83,16 @@ class _IWVehicleInspectionScreenState
 
   void _syncVehicleDistanceDisplay() {
     final double base = _canonicalKm ?? 0.0;
-    _mileageUnitLabel = _canonicalDistanceUnit;
+    _mileageUnitLabel = MeasurementHelper.distanceLabel;
     if (base <= 0) {
       _kmCtrl.text = '0';
       return;
     }
-    _kmCtrl.text = base.round().toString();
+    final double displayed = MeasurementHelper.toDisplayDistance(
+      base,
+      sourceUnit: _canonicalDistanceUnit,
+    );
+    _kmCtrl.text = displayed.round().toString();
   }
 
   // Specific inspection images list for this vehicle/tire only
@@ -339,15 +345,16 @@ class _IWVehicleInspectionScreenState
     double? rawPressure;
     double? rawDepth;
     double? rawMiles;
+    bool treadFromLocalHistory = false;
 
     // 1. Check TyreUnitHistory by tireId
     if (t.tireId != null && t.tireId! > 0) {
       final savedRawOutside = TyreUnitHistory.getRawOutside(t.tireId!);
-      if (savedRawOutside != null && savedRawOutside > 0) rawOutside = savedRawOutside;
+      if (savedRawOutside != null && savedRawOutside > 0) { rawOutside = savedRawOutside; treadFromLocalHistory = true; }
       final savedRawMiddle = TyreUnitHistory.getRawMiddle(t.tireId!);
-      if (savedRawMiddle != null && savedRawMiddle > 0) rawMiddle = savedRawMiddle;
+      if (savedRawMiddle != null && savedRawMiddle > 0) { rawMiddle = savedRawMiddle; treadFromLocalHistory = true; }
       final savedRawInside = TyreUnitHistory.getRawInside(t.tireId!);
-      if (savedRawInside != null && savedRawInside > 0) rawInside = savedRawInside;
+      if (savedRawInside != null && savedRawInside > 0) { rawInside = savedRawInside; treadFromLocalHistory = true; }
       final savedRawPress = TyreUnitHistory.getRawPressure(t.tireId!);
       if (savedRawPress != null && savedRawPress > 0) rawPressure = savedRawPress;
       final savedRawM = TyreUnitHistory.getRawMiles(t.tireId!);
@@ -358,11 +365,11 @@ class _IWVehicleInspectionScreenState
     if (t.tireSerialNo != null && t.tireSerialNo!.trim().isNotEmpty) {
       final sn = t.tireSerialNo!.trim();
       final snOutside = TyreUnitHistory.getRawOutside(sn);
-      if (rawOutside == null && snOutside != null && snOutside > 0) rawOutside = snOutside;
+      if (rawOutside == null && snOutside != null && snOutside > 0) { rawOutside = snOutside; treadFromLocalHistory = true; }
       final snMiddle = TyreUnitHistory.getRawMiddle(sn);
-      if (rawMiddle == null && snMiddle != null && snMiddle > 0) rawMiddle = snMiddle;
+      if (rawMiddle == null && snMiddle != null && snMiddle > 0) { rawMiddle = snMiddle; treadFromLocalHistory = true; }
       final snInside = TyreUnitHistory.getRawInside(sn);
-      if (rawInside == null && snInside != null && snInside > 0) rawInside = snInside;
+      if (rawInside == null && snInside != null && snInside > 0) { rawInside = snInside; treadFromLocalHistory = true; }
       final snPress = TyreUnitHistory.getRawPressure(sn);
       if (rawPressure == null && snPress != null && snPress > 0) rawPressure = snPress;
       final snMiles = TyreUnitHistory.getRawMiles(sn);
@@ -458,10 +465,18 @@ class _IWVehicleInspectionScreenState
     }
 
     final double resolvedPressure = rawPressure != null ? _resolveServerPressure(rawPressure) : 0.0;
-    final double resolvedOutside = rawOutside != null ? _resolveServerTread(rawOutside) : 0.0;
-    final double resolvedMiddle = rawMiddle != null ? _resolveServerTread(rawMiddle) : 0.0;
-    final double resolvedInside = rawInside != null ? _resolveServerTread(rawInside) : 0.0;
-    final double resolvedDepth = rawDepth != null ? _resolveServerTread(rawDepth) : (resolvedMiddle > 0 ? resolvedMiddle : 0.0);
+    final double resolvedOutside = rawOutside != null
+        ? (treadFromLocalHistory ? rawOutside : _resolveServerTread(rawOutside))
+        : 0.0;
+    final double resolvedMiddle = rawMiddle != null
+        ? (treadFromLocalHistory ? rawMiddle : _resolveServerTread(rawMiddle))
+        : 0.0;
+    final double resolvedInside = rawInside != null
+        ? (treadFromLocalHistory ? rawInside : _resolveServerTread(rawInside))
+        : 0.0;
+    final double resolvedDepth = rawDepth != null
+        ? (treadFromLocalHistory ? rawDepth : _resolveServerTread(rawDepth))
+        : (resolvedMiddle > 0 ? resolvedMiddle : 0.0);
     final double resolvedMiles = rawMiles != null ? _resolveServerDistance(rawMiles, tireId: t.tireId) : 0.0;
     final double? rawPct = (t.tireId != null ? TyreUnitHistory.getPercentageWorn(t.tireId) : null) ??
         (t.tireSerialNo != null ? TyreUnitHistory.getPercentageWorn(t.tireSerialNo!) : null);
@@ -1067,6 +1082,23 @@ class _IWVehicleInspectionScreenState
         // 🖼️ Extract tyre inspection images from all installed/pending tires
         _inspectionImages.clear();
         final Set<int> checkedTireIds = <int>{};
+        final Set<String> seenResolvedPaths = <String>{};
+
+        void addUniqueInspectionImg(String rawPath) {
+          final p = rawPath.trim();
+          if (p.isEmpty || p.toLowerCase() == 'null') return;
+          if (_inspectionImages.contains(p)) return;
+          final resolved = LocalImageCache.resolveSync(p);
+          final canonical = (resolved != null && resolved.existsSync()) ? resolved.path : p;
+          if (seenResolvedPaths.contains(canonical)) return;
+          // Also check if any already-added URL resolves to this same local path
+          for (final existing in _inspectionImages) {
+            final exResolved = LocalImageCache.resolveSync(existing);
+            if (exResolved != null && exResolved.path == canonical) return;
+          }
+          seenResolvedPaths.add(canonical);
+          _inspectionImages.add(p);
+        }
 
         for (final t in widget.newTires) {
           final tid = t.tireId;
@@ -1074,9 +1106,7 @@ class _IWVehicleInspectionScreenState
           final raw = t.imagesLocation?.toString() ?? '';
           if (raw.trim().isNotEmpty) {
             for (final path in raw.split(',').map((e) => e.trim()).where((e) => e.isNotEmpty)) {
-              if (!_inspectionImages.contains(path)) {
-                _inspectionImages.add(path);
-              }
+              addUniqueInspectionImg(path);
             }
           }
         }
@@ -1087,9 +1117,7 @@ class _IWVehicleInspectionScreenState
           final raw = pt.imagesLocation?.toString() ?? '';
           if (raw.trim().isNotEmpty) {
             for (final path in raw.split(',').map((e) => e.trim()).where((e) => e.isNotEmpty)) {
-              if (!_inspectionImages.contains(path)) {
-                _inspectionImages.add(path);
-              }
+              addUniqueInspectionImg(path);
             }
           }
         }
@@ -1114,9 +1142,7 @@ class _IWVehicleInspectionScreenState
                     final loc = item['imagesLocation']?.toString().trim() ?? '';
                     if (loc.isNotEmpty) {
                       for (final p in loc.split(',').map((e) => e.trim()).where((e) => e.isNotEmpty)) {
-                        if (!_inspectionImages.contains(p)) {
-                          _inspectionImages.add(p);
-                        }
+                        addUniqueInspectionImg(p);
                       }
                     }
                   }
@@ -1133,10 +1159,7 @@ class _IWVehicleInspectionScreenState
             final list = prefs.getStringList('inspect_tire_images_$tid');
             if (list != null) {
               for (final raw in list) {
-                final p = raw.trim();
-                if (p.isNotEmpty && !_inspectionImages.contains(p)) {
-                  _inspectionImages.add(p);
-                }
+                addUniqueInspectionImg(raw);
               }
             }
           }
@@ -1994,7 +2017,70 @@ class _IWVehicleInspectionScreenState
         }
       }
 
-      // 🔑 5. SUBMIT APPROVAL DECISION
+      // 🔑 5. UPLOAD STAGED TYRE IMAGES TO TIRE MASTER API (ONLY ON APPROVE) & SUBMIT APPROVAL DECISION
+      final prefsForApproval = await SharedPreferences.getInstance();
+      final Map<int, String> approvedTyreRemoteUrls = {};
+      for (final t in widget.newTires) {
+        final int? rTid = realTireId(t.tireId) ?? t.tireId;
+        if (rTid == null || rTid <= 0) continue;
+        final Set<String> candidatePaths = {};
+        final rawImg = t.imagesLocation?.toString().trim() ?? '';
+        if (rawImg.isNotEmpty) {
+          candidatePaths.addAll(rawImg.split(',').map((e) => e.trim()).where((e) => e.isNotEmpty));
+        }
+        final spImgs = prefsForApproval.getStringList('inspect_tire_images_$rTid');
+        if (spImgs != null) {
+          candidatePaths.addAll(spImgs.map((e) => e.trim()).where((e) => e.isNotEmpty));
+        }
+        if (t.tireId != null && t.tireId != rTid) {
+          final spOrig = prefsForApproval.getStringList('inspect_tire_images_${t.tireId}');
+          if (spOrig != null) {
+            candidatePaths.addAll(spOrig.map((e) => e.trim()).where((e) => e.isNotEmpty));
+          }
+        }
+
+        final existingRemote = candidatePaths.where((p) => p.startsWith('http')).toList();
+        final alreadyUploadedLocalPaths = existingRemote
+            .map((u) => LocalImageCache.resolveSync(u, tireId: rTid)?.path)
+            .whereType<String>()
+            .toSet();
+        final localFiles = candidatePaths
+            .where((p) =>
+                !p.startsWith('http') &&
+                !alreadyUploadedLocalPaths.contains(p) &&
+                !LocalImageCache.isLocalAlreadyUploaded(p))
+            .map((p) => File(p))
+            .where((f) => LocalImageCache.safeFileExists(f))
+            .toList();
+
+        if (localFiles.isNotEmpty) {
+          try {
+            final upRes = await ImageUploadService.uploadTireImagesKeepingExisting(
+              tireId: rTid,
+              newImages: localFiles,
+              existingUrls: existingRemote,
+            );
+            if (upRes.success && upRes.urls.isNotEmpty) {
+              for (var i = 0; i < localFiles.length && i < upRes.urls.length; i++) {
+                await LocalImageCache.associate(upRes.urls[i], localFiles[i].path);
+              }
+              final mergedUrls = upRes.urls.toSet().toList();
+              final mergedCsv = mergedUrls.join(',');
+              approvedTyreRemoteUrls[rTid] = mergedCsv;
+              await prefsForApproval.setStringList('inspect_tire_images_$rTid', mergedUrls);
+              if (t.tireId != null && t.tireId != rTid) {
+                await prefsForApproval.remove('inspect_tire_images_${t.tireId}');
+              }
+              await OfflineHiveService.updateTyreInBox(rTid, {'imagesLocation': mergedCsv});
+            }
+          } catch (e) {
+            debugPrint('⚠️ [IW-VEHICLE] Tire/CreateImages on approve failed for tireId=$rTid: $e');
+          }
+        } else if (existingRemote.isNotEmpty) {
+          approvedTyreRemoteUrls[rTid] = existingRemote.toSet().join(',');
+        }
+      }
+
       final List<Map<String, dynamic>> tireMaps = widget.newTires.map((t) {
         final map = _canonToRawMap(t.toJson());
         map['vehicleId'] = resolvedVehicleIdInt;
@@ -2002,8 +2088,12 @@ class _IWVehicleInspectionScreenState
         final int? tidInt = rawTid is num ? rawTid.toInt() : int.tryParse('${rawTid ?? ''}');
         final int? rTid = realTireId(tidInt);
         if (rTid != null) map['tireId'] = rTid;
+        final int effectiveTid = rTid ?? tidInt ?? 0;
         map['action'] = (map['action']?.toString().isNotEmpty == true) ? map['action'] : 'Inspect';
-        String? tyreImg = map['imagesLocation']?.toString();
+        String? tyreImg = approvedTyreRemoteUrls[effectiveTid];
+        if (tyreImg == null || tyreImg.trim().isEmpty) {
+          tyreImg = map['imagesLocation']?.toString();
+        }
         if (tyreImg == null || tyreImg.trim().isEmpty) {
           tyreImg = t.imagesLocation?.toString();
         }
@@ -2085,9 +2175,16 @@ class _IWVehicleInspectionScreenState
       if (success) {
         for (final t in widget.newTires) {
           if (t.tireId != null && t.tireId! > 0) {
+            final hiveT = OfflineHiveService.getTyreById(t.tireId!);
+            final double rawOrig = (t.originalTread != null && t.originalTread! > 0)
+                ? t.originalTread!
+                : (hiveT?.originalTread ?? 0.0);
+            final double rawRem = (t.removeAt != null && t.removeAt! > 0)
+                ? t.removeAt!
+                : (hiveT?.removeAt ?? 0.0);
             final treadSrc = TyreUnitHistory.getTreadUnit(t.tireId);
-            final double orig = MeasurementHelper.toDisplayTread(t.originalTread ?? 0.0, sourceUnit: treadSrc);
-            final double rem = MeasurementHelper.toDisplayTread(t.removeAt ?? 0.0, sourceUnit: treadSrc);
+            final double orig = MeasurementHelper.toDisplayTread(rawOrig, sourceUnit: treadSrc);
+            final double rem = MeasurementHelper.toDisplayTread(rawRem, sourceUnit: treadSrc);
             final double curr = t.middleTread ?? t.currentTreadDepth ?? t.outsideTread ?? 0.0;
             double? resolvedWorn;
             if (orig > 0 && curr > 0) {
@@ -2277,19 +2374,124 @@ class _IWVehicleInspectionScreenState
         if (vehicleId > 0) '$vehicleId',
         if (widget.vehicleNumber.isNotEmpty) widget.vehicleNumber,
       };
-      for (final id in ids) {
-        await prefs.remove('pending_inspection_tires_$id');
-        await prefs.remove('pending_inspection_payload_$id');
-        if (widget.pendingInspectionId != null) {
-          await prefs.remove('pending_inspection_tires_${id}_${widget.pendingInspectionId}');
+      for (final k in prefs.getKeys().toList()) {
+        if (k.startsWith('vehicle_real_id_')) {
+          final mapped = prefs.getInt(k);
+          if (mapped != null && (mapped == vehicleId || mapped == widget.vehicleIdInt)) {
+            ids.add(k.replaceFirst('vehicle_real_id_', ''));
+          }
+        } else if (k.startsWith('pending_inspection_payload_')) {
+          final raw = prefs.getString(k);
+          if (raw != null && raw.isNotEmpty) {
+            try {
+              final decoded = jsonDecode(raw);
+              if (decoded is Map) {
+                final vList = decoded['vehicleList'] as List?;
+                final vMap = (vList != null && vList.isNotEmpty && vList.first is Map)
+                    ? vList.first as Map
+                    : null;
+                final pVid = (vMap?['vehicleId'] ?? decoded['vehicleId'])?.toString();
+                final pVnum = (vMap?['vehicleNumber'] ?? decoded['vehicleNumber'])?.toString().trim().toLowerCase();
+                if ((pVid != null && ids.contains(pVid)) ||
+                    (widget.vehicleNumber.isNotEmpty && pVnum == widget.vehicleNumber.trim().toLowerCase())) {
+                  ids.add(k.replaceFirst('pending_inspection_payload_', ''));
+                }
+              }
+            } catch (_) {}
+          }
+        }
+      }
+      Map<String, dynamic>? hoursMilesRollback;
+      if (!approved) {
+        for (final id in ids) {
+          final rawRb = prefs.getString('pending_hours_miles_rollback_$id');
+          if (rawRb != null && rawRb.isNotEmpty) {
+            try {
+              final decoded = jsonDecode(rawRb);
+              if (decoded is Map<String, dynamic>) {
+                hoursMilesRollback = decoded;
+                break;
+              }
+            } catch (_) {}
+          }
         }
       }
 
+      for (final id in ids) {
+        await prefs.remove('pending_inspection_tires_$id');
+        await prefs.remove('pending_inspection_payload_$id');
+        await prefs.remove('pending_vehicle_create_$id');
+        await prefs.remove('pending_vehicle_update_$id');
+        await prefs.remove('pending_images_$id');
+        await prefs.remove('pending_hours_miles_rollback_$id');
+        await prefs.remove('tire_hours_delta_map_$id');
+        await prefs.remove('tire_km_delta_map_$id');
+        if (widget.pendingInspectionId != null) {
+          await prefs.remove('pending_inspection_tires_${id}_${widget.pendingInspectionId}');
+        }
+        await OfflineHiveService.clearInspectionCache(id);
+      }
+
+      if (widget.vehicleIdInt < 0) {
+        await OfflineHiveService.clearVehicleDetailCache(widget.vehicleIdInt);
+      }
+      if (vehicleId < 0 && vehicleId != widget.vehicleIdInt) {
+        await OfflineHiveService.clearVehicleDetailCache(vehicleId);
+      }
+      for (final t in [...widget.newTires, ...widget.oldTires, ...removedTires]) {
+        final tId = t.tireId ?? 0;
+        if (tId < 0) {
+          await OfflineHiveService.clearTireDetailCache(tId);
+        }
+      }
+      PendingInspectionGuard.clear();
+      PendingInspectionGuard.prefetch(force: true).catchError((_) {});
+
       if (!approved) {
+        // ❌ REJECT: vehicle & installed tyres par add hua hours/miles diff revert karo
+        final Map<int, Map<String, dynamic>> tireRollbackById = {};
+        final Map<String, Map<String, dynamic>> tireRollbackBySerial = {};
+        if (hoursMilesRollback != null) {
+          final double? prevVH =
+              (hoursMilesRollback['vehiclePrevHours'] as num?)?.toDouble();
+          final double? prevVM =
+              (hoursMilesRollback['vehiclePrevMiles'] as num?)?.toDouble();
+          final int targetVId = vehicleId != 0 ? vehicleId : widget.vehicleIdInt;
+          if (targetVId != 0 && prevVH != null && prevVM != null) {
+            await OfflineHiveService.updateVehicleHours(
+              targetVId,
+              prevVH,
+              prevVM,
+              allowZero: true,
+            );
+          }
+          final rbTires = hoursMilesRollback['tires'];
+          if (rbTires is List) {
+            for (final item in rbTires) {
+              if (item is Map) {
+                final m = Map<String, dynamic>.from(item);
+                final int rTid = (m['tireId'] as num?)?.toInt() ?? 0;
+                final String rSno =
+                    (m['serialNo']?.toString() ?? '').trim().toUpperCase();
+                if (rTid > 0) tireRollbackById[rTid] = m;
+                if (rSno.isNotEmpty) tireRollbackBySerial[rSno] = m;
+              }
+            }
+          }
+        }
         // ❌ REJECT: staged removal undo karo -> tyre wapas apni position par.
-        await _restoreRemovedTiresAfterReject(removedTires, vehicleId);
+        await _restoreRemovedTiresAfterReject(
+          removedTires,
+          vehicleId,
+          tireRollbackById: tireRollbackById,
+          tireRollbackBySerial: tireRollbackBySerial,
+        );
         // ❌ REJECT: staged installs and inspections undo karo -> tyres wapas pre-inspection state / inventory me
-        await _rollbackInstalledAndInspectedTiresAfterReject(vehicleId);
+        await _rollbackInstalledAndInspectedTiresAfterReject(
+          vehicleId,
+          tireRollbackById: tireRollbackById,
+          tireRollbackBySerial: tireRollbackBySerial,
+        );
       }
 
       if (approved) {
@@ -2313,6 +2515,11 @@ class _IWVehicleInspectionScreenState
         }
       }
 
+      try {
+        if (Get.isRegistered<AllVehicleController>()) {
+          Get.find<AllVehicleController>().refreshVehicles();
+        }
+      } catch (_) {}
       try {
         if (Get.isRegistered<AllTyreController>()) {
           await Get.find<AllTyreController>().refresh();
@@ -2478,14 +2685,33 @@ class _IWVehicleInspectionScreenState
   ///  4. Vehicle tyre count update
   Future<void> _restoreRemovedTiresAfterReject(
       List<InstalledTire> tires,
-      int vehicleId,
-      ) async {
+      int vehicleId, {
+      Map<int, Map<String, dynamic>> tireRollbackById = const {},
+      Map<String, Map<String, dynamic>> tireRollbackBySerial = const {},
+      }) async {
     if (tires.isEmpty) return;
     final int vId = vehicleId > 0 ? vehicleId : widget.vehicleIdInt;
 
     for (final t in tires) {
       final int tId = t.tireId ?? 0;
       if (tId <= 0) continue;
+      final String sNo = (t.tireSerialNo ?? '').trim().toUpperCase();
+      final rb = tireRollbackById[tId] ??
+          (sNo.isNotEmpty ? tireRollbackBySerial[sNo] : null);
+      final double? rbPrevH = (rb?['prevHours'] as num?)?.toDouble();
+      final double? rbPrevM = (rb?['prevMiles'] as num?)?.toDouble();
+      final double rbHD = (rb?['hoursDelta'] as num?)?.toDouble() ?? 0.0;
+      final double rbMD = (rb?['kmDelta'] as num?)?.toDouble() ?? 0.0;
+
+      final double? revertedHours = rbPrevH ??
+          (rbHD > 0 && t.currentHours != null
+              ? ((t.currentHours! - rbHD) >= 0 ? (t.currentHours! - rbHD) : 0.0)
+              : null);
+      final double? revertedMiles = rbPrevM ??
+          (rbMD > 0 && t.currentMiles != null
+              ? ((t.currentMiles! - rbMD) >= 0 ? (t.currentMiles! - rbMD) : 0.0)
+              : null);
+
       try {
         // Original state: Installed on this vehicle at its original position.
         t.dispositionId = 7;
@@ -2493,6 +2719,8 @@ class _IWVehicleInspectionScreenState
         t.action = 'Inspect';
         t.vehicleId = vId;
         t.removalReasonId = null;
+        if (revertedHours != null) t.currentHours = revertedHours;
+        if (revertedMiles != null) t.currentMiles = revertedMiles;
 
         OfflineHiveService.unmarkTireAsRecentlyRemoved(tId);
 
@@ -2503,6 +2731,28 @@ class _IWVehicleInspectionScreenState
           vehicleId: vId,
           wheelPosition: (t.wheelPosition ?? '').trim(),
         );
+        if (revertedHours != null || revertedMiles != null) {
+          await OfflineHiveService.updateTyreInBox(tId, {
+            if (revertedHours != null) 'currentHours': revertedHours,
+            if (revertedMiles != null) 'currentMiles': revertedMiles,
+          });
+          if (revertedMiles != null) {
+            final String du = TyreUnitHistory.getDistanceUnit(tId) ??
+                (MeasurementHelper.isMetric ? 'Metric' : 'Imperial');
+            TyreUnitHistory.recordRawReadings(
+              tireId: tId,
+              miles: revertedMiles,
+              distanceUnit: du,
+            );
+            if (sNo.isNotEmpty) {
+              TyreUnitHistory.recordRawReadings(
+                tireId: sNo,
+                miles: revertedMiles,
+                distanceUnit: du,
+              );
+            }
+          }
+        }
       } catch (e) {
         debugPrint('⚠️ [IW-VEHICLE] restore tyre $tId (hive) failed: $e');
       }
@@ -2563,7 +2813,11 @@ class _IWVehicleInspectionScreenState
   ///    pre-inspection readings par wapas revert hongi.
   /// 3. Offline backup (TyreUnitHistory) se restore karega, aur online hone par server se
   ///    fresh tyre data fetch karke 100% sync karega.
-  Future<void> _rollbackInstalledAndInspectedTiresAfterReject(int vehicleId) async {
+  Future<void> _rollbackInstalledAndInspectedTiresAfterReject(
+    int vehicleId, {
+    Map<int, Map<String, dynamic>> tireRollbackById = const {},
+    Map<String, Map<String, dynamic>> tireRollbackBySerial = const {},
+  }) async {
     final int vId = vehicleId > 0 ? vehicleId : widget.vehicleIdInt;
     final Set<int> liveTireIds = _liveTires
         .map((lt) => lt.tireId)
@@ -2597,11 +2851,19 @@ class _IWVehicleInspectionScreenState
     final hasNet = await NetworkHelper.hasInternet();
     final TyreService tyreService = TyreService();
     final List<int> newlyInstalledTireIdsToRemoveFromVehicle = [];
+    final Set<int> handledTireIds = {};
 
     for (final entry in candidateTires.entries) {
       final t = entry.value;
       final int tId = t.tireId ?? 0;
+      if (tId > 0) handledTireIds.add(tId);
       final String sNo = (t.tireSerialNo ?? '').trim().toUpperCase();
+      final rb = (tId > 0 ? tireRollbackById[tId] : null) ??
+          (sNo.isNotEmpty ? tireRollbackBySerial[sNo] : null);
+      final double? rbPrevHours = (rb?['prevHours'] as num?)?.toDouble();
+      final double? rbPrevMiles = (rb?['prevMiles'] as num?)?.toDouble();
+      final double rbHoursDelta = (rb?['hoursDelta'] as num?)?.toDouble() ?? 0.0;
+      final double rbKmDelta = (rb?['kmDelta'] as num?)?.toDouble() ?? 0.0;
 
       // Check whether this tyre was already installed on vehicle prior to this inspection
       final bool wasAlreadyOnVehicle = (tId > 0 && liveTireIds.contains(tId)) ||
@@ -2631,6 +2893,11 @@ class _IWVehicleInspectionScreenState
           : (wasAlreadyOnVehicle ? 7 : 8);
 
       if (backup != null) {
+        final double? resolvedRestoreMiles = rbPrevMiles ?? origMiles;
+        final bool isNewlyInstalledRejected = !wasAlreadyOnVehicle || origDispId == 8;
+        final double? resolvedOrigPress =
+            origPress ?? (isNewlyInstalledRejected ? 0.0 : null);
+        final String rawSno = (t.tireSerialNo ?? '').trim();
 
         // 1. Re-record raw readings in TyreUnitHistory
         if (tId > 0) {
@@ -2639,12 +2906,13 @@ class _IWVehicleInspectionScreenState
             outside: origOut,
             middle: origMid,
             inside: origIn,
-            pressure: origPress,
-            miles: origMiles,
+            pressure: resolvedOrigPress,
+            miles: resolvedRestoreMiles,
             percentageWorn: origPct,
             treadUnit: origTreadUnit,
             pressureUnit: origPressUnit,
             distanceUnit: origDistUnit,
+            allowZero: true,
           );
           TyreUnitHistory.clearPreInspectionBackup(tId);
         }
@@ -2654,14 +2922,31 @@ class _IWVehicleInspectionScreenState
             outside: origOut,
             middle: origMid,
             inside: origIn,
-            pressure: origPress,
-            miles: origMiles,
+            pressure: resolvedOrigPress,
+            miles: resolvedRestoreMiles,
             percentageWorn: origPct,
             treadUnit: origTreadUnit,
             pressureUnit: origPressUnit,
             distanceUnit: origDistUnit,
+            allowZero: true,
           );
           TyreUnitHistory.clearPreInspectionBackup(sNo);
+          if (rawSno.isNotEmpty && rawSno != sNo) {
+            TyreUnitHistory.recordRawReadings(
+              tireId: rawSno,
+              outside: origOut,
+              middle: origMid,
+              inside: origIn,
+              pressure: resolvedOrigPress,
+              miles: resolvedRestoreMiles,
+              percentageWorn: origPct,
+              treadUnit: origTreadUnit,
+              pressureUnit: origPressUnit,
+              distanceUnit: origDistUnit,
+              allowZero: true,
+            );
+            TyreUnitHistory.clearPreInspectionBackup(rawSno);
+          }
         }
 
         // 2. Update OfflineHiveService
@@ -2675,69 +2960,110 @@ class _IWVehicleInspectionScreenState
               dispositionName: 'Inventory',
               vehicleId: 0,
               wheelPosition: '',
-              outsideTread: origOut,
-              middleTread: origMid,
-              insideTread: origIn,
-              currentTreadDepth: origMid,
-              currentPressure: origPress,
+              outsideTread: origOut ?? 0.0,
+              middleTread: origMid ?? 0.0,
+              insideTread: origIn ?? 0.0,
+              currentTreadDepth: origMid ?? 0.0,
+              currentPressure: origPress ?? 0.0,
+              percentageWorn: origPct ?? 0.0,
+              allowZeroReadings: true,
             );
+            await OfflineHiveService.updateTyreInBox(tId, {
+              'imagesLocation': '',
+              'comments': '',
+            });
           } else {
-            // Tyre was already on vehicle, keep installed (7) but restore tread/pressure
+            // Tyre was already on vehicle, keep installed (7) but restore tread/pressure/hours/miles
+            final double? restoreMiles =
+                (resolvedRestoreMiles != null && resolvedRestoreMiles > 0)
+                    ? resolvedRestoreMiles
+                    : rbPrevMiles;
             await OfflineHiveService.updateTyreInBox(tId, {
               'outsideTread': origOut,
               'middleTread': origMid,
               'insideTread': origIn,
               'currentTreadDepth': origMid,
               'currentPressure': origPress,
+              'imagesLocation': '',
+              'comments': '',
+              if (rbPrevHours != null) 'currentHours': rbPrevHours,
+              if (restoreMiles != null) 'currentMiles': restoreMiles,
             });
           }
         }
       } else {
-        // No backup found (e.g. freshly uninstalled/inspected without backup)
+        // No backup found (e.g. freshly uninstalled/inspected without backup, or untouched existing tyre with hours/miles delta)
         if (!wasAlreadyOnVehicle && tId > 0) {
           newlyInstalledTireIdsToRemoveFromVehicle.add(tId);
-          final hiveT = OfflineHiveService.getTyreById(tId);
-          final double outT = (hiveT?.outsideTread is num) ? (hiveT!.outsideTread as num).toDouble() : 0.0;
-          final double midT = (hiveT?.middleTread is num) ? (hiveT!.middleTread as num).toDouble() : ((hiveT?.currentTreadDepth is num) ? (hiveT!.currentTreadDepth as num).toDouble() : 0.0);
-          final double inT = (hiveT?.insideTread is num) ? (hiveT!.insideTread as num).toDouble() : 0.0;
-          final double pressT = (hiveT?.currentPressure is num) ? (hiveT!.currentPressure as num).toDouble() : 0.0;
+          final existingHive = OfflineHiveService.getTyreById(tId);
+          final double keepOut = (existingHive?.outsideTread != null && existingHive!.outsideTread! > 0)
+              ? existingHive.outsideTread!
+              : (TyreUnitHistory.getRawOutside(tId) ?? 0.0);
+          final double keepMid = (existingHive?.middleTread != null && existingHive!.middleTread! > 0)
+              ? existingHive.middleTread!
+              : ((existingHive?.currentTreadDepth != null && existingHive!.currentTreadDepth! > 0)
+                  ? existingHive.currentTreadDepth!
+                  : (TyreUnitHistory.getRawMiddle(tId) ?? 0.0));
+          final double keepIn = (existingHive?.insideTread != null && existingHive!.insideTread! > 0)
+              ? existingHive.insideTread!
+              : (TyreUnitHistory.getRawInside(tId) ?? 0.0);
+          final double keepPress = (existingHive?.currentPressure != null && existingHive!.currentPressure! > 0)
+              ? existingHive.currentPressure!
+              : (TyreUnitHistory.getRawPressure(tId) ?? 0.0);
 
+          TyreUnitHistory.clearPreInspectionBackup(tId);
+          if (sNo.isNotEmpty) {
+            TyreUnitHistory.clearPreInspectionBackup(sNo);
+          }
           await OfflineHiveService.updateTyreDisposition(
             tireId: tId,
             dispositionId: 8,
             dispositionName: 'Inventory',
             vehicleId: 0,
             wheelPosition: '',
-            outsideTread: outT > 0 ? outT : null,
-            middleTread: midT > 0 ? midT : null,
-            insideTread: inT > 0 ? inT : null,
-            currentTreadDepth: midT > 0 ? midT : null,
-            currentPressure: pressT > 0 ? pressT : null,
+            outsideTread: keepOut > 0 ? keepOut : null,
+            middleTread: keepMid > 0 ? keepMid : null,
+            insideTread: keepIn > 0 ? keepIn : null,
+            currentTreadDepth: keepMid > 0 ? keepMid : null,
+            currentPressure: keepPress > 0 ? keepPress : null,
           );
-
-          if (outT > 0 || midT > 0 || inT > 0) {
-            final String u = TyreUnitHistory.getTreadUnit(tId) ?? (MeasurementHelper.isMetric ? 'Metric' : 'Imperial');
+          await OfflineHiveService.updateTyreInBox(tId, {
+            'imagesLocation': '',
+            'comments': '',
+          });
+        } else if (wasAlreadyOnVehicle && (rbHoursDelta > 0 || rbKmDelta > 0)) {
+          final hiveT = tId > 0 ? OfflineHiveService.getTyreById(tId) : null;
+          final double curH = (hiveT?.currentHours is num)
+              ? (hiveT!.currentHours as num).toDouble()
+              : (t.currentHours ?? 0.0);
+          final double curM = (hiveT?.currentMiles is num)
+              ? (hiveT!.currentMiles as num).toDouble()
+              : (t.currentMiles ?? 0.0);
+          final double revertedHours = rbPrevHours ??
+              ((curH - rbHoursDelta) >= 0 ? (curH - rbHoursDelta) : 0.0);
+          final double revertedMiles = rbPrevMiles ??
+              ((curM - rbKmDelta) >= 0 ? (curM - rbKmDelta) : 0.0);
+          if (tId > 0) {
+            await OfflineHiveService.updateTyreInBox(tId, {
+              'currentHours': revertedHours,
+              'currentMiles': revertedMiles,
+            });
+            final String du = TyreUnitHistory.getDistanceUnit(tId) ??
+                (MeasurementHelper.isMetric ? 'Metric' : 'Imperial');
             TyreUnitHistory.recordRawReadings(
               tireId: tId,
-              outside: outT > 0 ? outT : null,
-              middle: midT > 0 ? midT : null,
-              inside: inT > 0 ? inT : null,
-              pressure: pressT > 0 ? pressT : null,
-              treadUnit: u,
+              miles: revertedMiles,
+              distanceUnit: du,
             );
-            if (sNo.isNotEmpty) {
-              TyreUnitHistory.recordRawReadings(
-                tireId: sNo,
-                outside: outT > 0 ? outT : null,
-                middle: midT > 0 ? midT : null,
-                inside: inT > 0 ? inT : null,
-                pressure: pressT > 0 ? pressT : null,
-                treadUnit: u,
-              );
-            }
-          } else {
-            TyreUnitHistory.clearRawReadings(tId);
-            if (sNo.isNotEmpty) TyreUnitHistory.clearRawReadings(sNo);
+          }
+          if (sNo.isNotEmpty) {
+            final String du = TyreUnitHistory.getDistanceUnit(sNo) ??
+                (MeasurementHelper.isMetric ? 'Metric' : 'Imperial');
+            TyreUnitHistory.recordRawReadings(
+              tireId: sNo,
+              miles: revertedMiles,
+              distanceUnit: du,
+            );
           }
         }
       }
@@ -2768,21 +3094,23 @@ class _IWVehicleInspectionScreenState
             // (new-install aur already-on-vehicle dono tyres ke liye).
             double rawSrv(num? v) => (v == null) ? 0.0 : v.toDouble();
 
-            final double finalOutside = (origOut != null && origOut > 0)
+            final double finalOutside = (origOut != null)
                 ? origOut
-                : rawSrv(st.outsideTread);
-            final double finalMiddle = (origMid != null && origMid > 0)
+                : rawSrv(st.outsideTread ?? st.currentTreadDepth);
+            final double finalMiddle = (origMid != null)
                 ? origMid
                 : rawSrv(st.middleTread ?? st.currentTreadDepth);
-            final double finalInside = (origIn != null && origIn > 0)
+            final double finalInside = (origIn != null)
                 ? origIn
-                : rawSrv(st.insideTread);
-            final double finalPressure = (origPress != null && origPress > 0)
+                : rawSrv(st.insideTread ?? st.currentTreadDepth);
+            final double finalPressure = (origPress != null)
                 ? origPress
                 : rawSrv(st.currentPressure);
-            final double finalMiles = (origMiles != null && origMiles > 0)
-                ? origMiles
-                : _resolveServerDistance(st.currentMiles, tireId: tId);
+            final double finalMiles = (rbPrevMiles != null && rbPrevMiles >= 0)
+                ? rbPrevMiles
+                : (origMiles != null && origMiles > 0)
+                    ? origMiles
+                    : _resolveServerDistance(st.currentMiles, tireId: tId);
             final double? finalPct = (origPct != null && origPct >= 0)
                 ? origPct
                 : st.percentageWorn;
@@ -2799,6 +3127,10 @@ class _IWVehicleInspectionScreenState
               'currentPressure': finalPressure,
               'currentMiles': finalMiles,
               'currentHours': st.currentHours,
+              'imagesLocation': '',
+              'comments': st.comments ?? '',
+              'wearConditionId': st.wearConditionId,
+              'casingConditionId': st.casingConditionId,
             });
 
             final String serverUnit = origTreadUnit.isNotEmpty
@@ -2814,6 +3146,7 @@ class _IWVehicleInspectionScreenState
               miles: finalMiles,
               percentageWorn: finalPct,
               treadUnit: serverUnit,
+              allowZero: true,
             );
             if (st.tireSerialNo != null && st.tireSerialNo!.isNotEmpty) {
               TyreUnitHistory.recordRawReadings(
@@ -2825,6 +3158,7 @@ class _IWVehicleInspectionScreenState
                 miles: finalMiles,
                 percentageWorn: finalPct,
                 treadUnit: serverUnit,
+                allowZero: true,
               );
             }
           }
@@ -2845,6 +3179,46 @@ class _IWVehicleInspectionScreenState
           await prefs.remove('inspect_tire_still_relevant_$sNo');
           await prefs.remove('tire_conditions_$sNo');
         } catch (_) {}
+      }
+    }
+
+    // Revert any remaining tyres from the hours/miles rollback snapshot that weren't in candidateTires
+    for (final rbEntry in tireRollbackById.entries) {
+      final int rTid = rbEntry.key;
+      if (handledTireIds.contains(rTid) || rTid <= 0) continue;
+      final m = rbEntry.value;
+      final double hD = (m['hoursDelta'] as num?)?.toDouble() ?? 0.0;
+      final double mD = (m['kmDelta'] as num?)?.toDouble() ?? 0.0;
+      if (hD <= 0 && mD <= 0) continue;
+      final double? prevH = (m['prevHours'] as num?)?.toDouble();
+      final double? prevM = (m['prevMiles'] as num?)?.toDouble();
+      final hiveT = OfflineHiveService.getTyreById(rTid);
+      final double curH = (hiveT?.currentHours is num)
+          ? (hiveT!.currentHours as num).toDouble()
+          : 0.0;
+      final double curM = (hiveT?.currentMiles is num)
+          ? (hiveT!.currentMiles as num).toDouble()
+          : 0.0;
+      final double revertedH = prevH ?? ((curH - hD) >= 0 ? (curH - hD) : 0.0);
+      final double revertedM = prevM ?? ((curM - mD) >= 0 ? (curM - mD) : 0.0);
+      await OfflineHiveService.updateTyreInBox(rTid, {
+        'currentHours': revertedH,
+        'currentMiles': revertedM,
+      });
+      final String du = TyreUnitHistory.getDistanceUnit(rTid) ??
+          (MeasurementHelper.isMetric ? 'Metric' : 'Imperial');
+      TyreUnitHistory.recordRawReadings(
+        tireId: rTid,
+        miles: revertedM,
+        distanceUnit: du,
+      );
+      final String rSno = (m['serialNo']?.toString() ?? '').trim().toUpperCase();
+      if (rSno.isNotEmpty) {
+        TyreUnitHistory.recordRawReadings(
+          tireId: rSno,
+          miles: revertedM,
+          distanceUnit: du,
+        );
       }
     }
 
@@ -2878,10 +3252,9 @@ class _IWVehicleInspectionScreenState
       }
     }
 
-    // 6. Purge vehicle inspection images if vehicle inspection is rejected
-    if (vId > 0) {
-      await LocalImageCache.clearLocalImagesForVehicle(vId);
-    }
+    // Note: Do not call LocalImageCache.clearLocalImagesForVehicle(vId) here,
+    // because it deletes cached local files for previously approved server URLs
+    // and causes broken/corrupted image icons when the user goes offline.
   }
 
   Future<void> _onReject() async {
@@ -3224,8 +3597,6 @@ class _IWVehicleInspectionScreenState
 
   Map<String, dynamic> _canonToRawMap(Map<String, dynamic> src) {
     final m = Map<String, dynamic>.from(src);
-    // 🔧 FIX: Values must NOT be scaled during approval.
-    // The user's entered raw values (Pressure, Tread, Distance) must be preserved as entered.
     final rawPct = _numOrNull(m['percentageWorn']);
     if (rawPct != null) {
       m['percentageWorn'] = rawPct.clamp(0.0, 100.0);

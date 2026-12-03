@@ -221,6 +221,16 @@ class RemoveTyreService {
     } catch (e) {
     }
 
+    if (OfflineHiveService.hasMasterData()) {
+      try {
+        _cachedMaster = MasterModel.fromJson({
+          'tireRemovalReasons': OfflineHiveService.getTireRemovalReasons(),
+          'tireDispositions': OfflineHiveService.getTireDispositions(),
+        });
+        return _cachedMaster;
+      } catch (_) {}
+    }
+
     return null;
   }
 

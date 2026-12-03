@@ -67,6 +67,7 @@ class InstallTyreController extends GetxController {
 
   double safeOriginalTread = 0.0;
   double safeRemoveAt = 0.0;
+  double safePercentageWorn = 0.0;
   int argManufacturerId = 0;
   int argSizeId = 0;
   int argTypeId = 0;
@@ -170,12 +171,16 @@ class InstallTyreController extends GetxController {
       await InspectTyreController.purgeTireInspectionCache(tId, serialNo);
     }
 
+    final hiveTyreForInit = tId > 0 ? OfflineHiveService.getTyreById(tId) : null;
     final double argOutsideTread =
         (args['outsideTread'] as num?)?.toDouble() ?? 0.0;
     final double argMiddleTread = (args['middleTread'] as num?)?.toDouble() ?? 0.0;
     final double argInsideTread = (args['insideTread'] as num?)?.toDouble() ?? 0.0;
-    final double currentPressure =
+    final double argPressure =
         (args['currentPressure'] as num?)?.toDouble() ?? 0.0;
+    final double? rawHivePress = hiveTyreForInit?.currentPressure;
+    final double? rawHistPress = (tId > 0 ? TyreUnitHistory.getRawPressure(tId) : null) ??
+        (serialNo.isNotEmpty ? TyreUnitHistory.getRawPressure(serialNo) : null);
 
     final double currentTreadDepth =
         (args['currentTreadDepth'] as num?)?.toDouble() ?? argMiddleTread;
@@ -188,6 +193,9 @@ class InstallTyreController extends GetxController {
     final String? distSrc = (tId > 0 ? TyreUnitHistory.getDistanceUnit(tId) : null) ??
         (serialNo.isNotEmpty ? TyreUnitHistory.getDistanceUnit(serialNo) : null);
 
+    final String? treadSrc = (tId > 0 ? TyreUnitHistory.getTreadUnit(tId) : null) ??
+        (serialNo.isNotEmpty ? TyreUnitHistory.getTreadUnit(serialNo) : null);
+
     final double? rawTo = (tId > 0 ? TyreUnitHistory.getRawOutside(tId) : null) ??
         (serialNo.isNotEmpty ? TyreUnitHistory.getRawOutside(serialNo) : null);
     final double? rawTm = (tId > 0 ? TyreUnitHistory.getRawMiddle(tId) : null) ??
@@ -197,15 +205,21 @@ class InstallTyreController extends GetxController {
     final double? rawMiles = (tId > 0 ? TyreUnitHistory.getRawMiles(tId) : null) ??
         (serialNo.isNotEmpty ? TyreUnitHistory.getRawMiles(serialNo) : null);
 
-    final double outsideTread = (argOutsideTread > 0)
-        ? argOutsideTread
-        : (rawTo != null && rawTo > 0 ? rawTo : 0.0);
-    final double middleTread = (argMiddleTread > 0)
-        ? argMiddleTread
-        : (rawTm != null && rawTm > 0 ? rawTm : 0.0);
-    final double insideTread = (argInsideTread > 0)
-        ? argInsideTread
-        : (rawTi != null && rawTi > 0 ? rawTi : 0.0);
+    double resolveTreadReading(double argVal, double? rawHistVal) {
+      if (rawHistVal != null && rawHistVal > 0) {
+        final double displayHist = (treadSrc != null && treadSrc.isNotEmpty)
+            ? MeasurementHelper.toDisplayTread(rawHistVal, sourceUnit: treadSrc)
+            : rawHistVal;
+        if (argVal <= 0 || (argVal - displayHist).abs() <= 1.5) {
+          return displayHist;
+        }
+      }
+      return argVal > 0 ? argVal : 0.0;
+    }
+
+    final double outsideTread = resolveTreadReading(argOutsideTread, rawTo);
+    final double middleTread = resolveTreadReading(argMiddleTread, rawTm);
+    final double insideTread = resolveTreadReading(argInsideTread, rawTi);
     final double currentMiles = (rawMiles != null && rawMiles > 0)
         ? rawMiles
         : ((argCurrentMiles > 0)
@@ -221,6 +235,14 @@ class InstallTyreController extends GetxController {
     final String dispositionName = args['dispositionName'] ?? '';
     final int dispositionId = args['dispositionId'] ?? 0;
     final int dispositionGroupId = args['dispositionGroupId'] ?? 0;
+    final double currentPressure = ((rawHistPress != null && rawHistPress == 0.0) ||
+            (outsideTread == 0 &&
+                middleTread == 0 &&
+                insideTread == 0))
+        ? 0.0
+        : ((rawHivePress != null)
+            ? rawHivePress
+            : ((rawHistPress != null) ? rawHistPress : argPressure));
 
     argManufacturerId = args['manufacturerId'] ?? 0;
     argSizeId = args['sizeId'] ?? 0;
@@ -236,6 +258,7 @@ class InstallTyreController extends GetxController {
 
     if (originalTread > 0) safeOriginalTread = originalTread;
     if (removeAt > 0) safeRemoveAt = removeAt;
+    safePercentageWorn = (args['percentageWorn'] as num?)?.toDouble() ?? 0.0;
 
     isOfflineTyre.value =
         args['isOfflineTyre'] ?? (tId <= 0 && serialNo.isNotEmpty);
@@ -473,11 +496,22 @@ class InstallTyreController extends GetxController {
               ? (MeasurementHelper.isImperial ? apiMiles : MeasurementHelper.toDisplayDistance(apiMiles, sourceUnit: distSrc))
               : 0.0);
 
+      final double? histPress = TyreUnitHistory.getRawPressure(tireId) ??
+          (t.tireSerialNo != null ? TyreUnitHistory.getRawPressure(t.tireSerialNo) : null);
+      final bool wasClearedInInventory =
+          (t.dispositionId == 8 || t.dispositionId == 0 || t.dispositionId == null) &&
+          resolvedOutside == 0 &&
+          resolvedMiddle == 0 &&
+          resolvedInside == 0;
+      final bool allowApiPressure = apiPressure > 0 &&
+          !wasClearedInInventory &&
+          (histPress == null || histPress > 0);
+
       model.update((m) {
         if (resolvedOutside > 0) m!.outsideTread = resolvedOutside;
         if (resolvedMiddle > 0) m!.middleTread = resolvedMiddle;
         if (resolvedInside > 0) m!.insideTread = resolvedInside;
-        if (apiPressure > 0) m!.currentPressure = apiPressure;
+        if (allowApiPressure) m!.currentPressure = apiPressure;
         if (apiHours > 0) m!.currentHours = apiHours;
         if (resolvedMiles > 0) m!.currentMiles = resolvedMiles;
         final mid = m!.middleTread;
@@ -491,8 +525,13 @@ class InstallTyreController extends GetxController {
       middleTreadController.text = clean(model.value.middleTread);
       insideTreadController.text = clean(model.value.insideTread);
 
-      if (apiPressure > 0) {
+      if (allowApiPressure) {
         airPressureController.text = clean(model.value.currentPressure);
+      } else if (wasClearedInInventory || (histPress != null && histPress == 0.0)) {
+        model.update((m) {
+          m!.currentPressure = 0.0;
+        });
+        airPressureController.text = clean(0.0);
       }
     } catch (_) {}
   }
@@ -650,12 +689,17 @@ class InstallTyreController extends GetxController {
 
       final now = DateTime.now();
 
+      final hiveForOrig = resolvedTireId > 0 ? OfflineHiveService.getTyreById(resolvedTireId) : null;
       final double origTread = (tyreData?.originalTread ?? 0) > 0
           ? tyreData!.originalTread!
-          : (safeOriginalTread > 0 ? safeOriginalTread : 0.0);
+          : ((safeOriginalTread > 0)
+              ? safeOriginalTread
+              : ((hiveForOrig?.originalTread ?? 0) > 0 ? hiveForOrig!.originalTread! : 0.0));
       final double removeAt = (tyreData?.removeAt ?? 0) > 0
           ? tyreData!.removeAt!
-          : (safeRemoveAt > 0 ? safeRemoveAt : 0.0);
+          : ((safeRemoveAt > 0)
+              ? safeRemoveAt
+              : ((hiveForOrig?.removeAt ?? 0) > 0 ? hiveForOrig!.removeAt! : 0.0));
       final double currTread = (finalOutside > 0 && finalMiddle > 0 && finalInside > 0)
           ? ((finalOutside + finalMiddle + finalInside) / 3)
           : (finalMiddle > 0 ? finalMiddle : finalOutside);
@@ -663,17 +707,18 @@ class InstallTyreController extends GetxController {
       final treadSrc = TyreUnitHistory.getTreadUnit(resolvedTireId);
       final double dispOrigTread = MeasurementHelper.toDisplayTread(origTread, sourceUnit: treadSrc);
       final double dispRemoveAt = MeasurementHelper.toDisplayTread(removeAt, sourceUnit: treadSrc);
-      final double effectiveOrig = dispOrigTread > 0 ? dispOrigTread : currTread;
-      final double denominator = (effectiveOrig - dispRemoveAt) > 0
-          ? (effectiveOrig - dispRemoveAt)
-          : (effectiveOrig > 0 ? effectiveOrig : 1.0);
-      final double effectiveRemoveAt = (effectiveOrig - dispRemoveAt) > 0 ? dispRemoveAt : 0.0;
+      final double denominator = (dispOrigTread - dispRemoveAt) > 0
+          ? (dispOrigTread - dispRemoveAt)
+          : (dispOrigTread > 0 ? dispOrigTread : 1.0);
+      final double effectiveRemoveAt = (dispOrigTread - dispRemoveAt) > 0 ? dispRemoveAt : 0.0;
 
-      final double calcPercentWorn = (effectiveOrig > 0 && currTread > 0)
-          ? (currTread >= effectiveOrig
+      final double calcPercentWorn = (dispOrigTread > 0 && currTread > 0)
+          ? (currTread >= dispOrigTread
               ? 0.0
               : ((1 - (currTread - effectiveRemoveAt) / denominator) * 100).clamp(0.0, 100.0))
-          : 0.0;
+          : ((tyreData?.percentageWorn != null && tyreData!.percentageWorn! > 0)
+              ? tyreData.percentageWorn!.clamp(0.0, 100.0)
+              : safePercentageWorn.clamp(0.0, 100.0));
 
       final payload = <String, dynamic>{
         'action': 'Install',
@@ -735,7 +780,7 @@ class InstallTyreController extends GetxController {
             ? hOut
             : ((savedRawOut != null && savedRawOut > 0)
                 ? savedRawOut
-                : ((tOut != null && tOut > 0) ? tOut : finalOutside));
+                : ((tOut != null && tOut > 0) ? tOut : 0.0));
 
         final origMiddle = (hMid != null && hMid > 0)
             ? hMid
@@ -745,23 +790,21 @@ class InstallTyreController extends GetxController {
                     ? tMid
                     : ((hDepth != null && hDepth > 0)
                         ? hDepth
-                        : ((tDepth != null && tDepth > 0) ? tDepth : finalMiddle))));
+                        : ((tDepth != null && tDepth > 0) ? tDepth : 0.0))));
 
         final origInside = (hIn != null && hIn > 0)
             ? hIn
             : ((savedRawIn != null && savedRawIn > 0)
                 ? savedRawIn
-                : ((tIn != null && tIn > 0) ? tIn : finalInside));
+                : ((tIn != null && tIn > 0) ? tIn : 0.0));
 
         final origPress = (hPress != null && hPress > 0)
             ? hPress
-            : ((tPress != null && tPress > 0)
-                ? tPress
-                : _sanitizePressure(m.currentPressure));
+            : ((tPress != null && tPress > 0) ? tPress : 0.0);
 
         final origM = (hMiles != null && hMiles > 0)
             ? hMiles
-            : ((tMiles != null && tMiles > 0) ? tMiles : tireMiles);
+            : ((tMiles != null && tMiles > 0) ? tMiles : 0.0);
 
         final origWorn = hiveBackupTyre?.percentageWorn ?? tyreData?.percentageWorn;
         final origDisp = (hDisp != null && hDisp > 0)
@@ -870,12 +913,15 @@ class InstallTyreController extends GetxController {
             insideTread: finalInside,
             currentTreadDepth: finalMiddle,
             currentPressure: pressVal,
+            percentageWorn: calcPercentWorn,
             comments: commentsController.text,
           );
         }
 
-        Get.back();
-        Get.back();
+        Get.back(closeOverlays: true);
+        if (Get.currentRoute.contains('SearchInstall')) {
+          Get.back();
+        }
 
         WidgetsBinding.instance.addPostFrameCallback((_) {
           AppSnackbar.success(
@@ -921,6 +967,7 @@ class InstallTyreController extends GetxController {
             insideTread: finalInside,
             currentTreadDepth: finalMiddle,
             currentPressure: double.tryParse(airPressureController.text) ?? 0.0,
+            percentageWorn: calcPercentWorn,
             comments: stillRelevant.value ? previousCommentController.text.trim() : commentsController.text.trim(),
           );
         }
@@ -928,8 +975,10 @@ class InstallTyreController extends GetxController {
         await _updateTireCountLocally(m.vehicleId ?? 0);
         PendingInspectionGuard.markPending(m.vehicleId, tireIds: [m.tireId ?? 0]);
 
-        Get.back();
-        Get.back();
+        Get.back(closeOverlays: true);
+        if (Get.currentRoute.contains('SearchInstall')) {
+          Get.back();
+        }
 
         WidgetsBinding.instance.addPostFrameCallback((_) {
           AppSnackbar.success(
@@ -960,8 +1009,10 @@ class InstallTyreController extends GetxController {
         await _updateTireCountLocally(m.vehicleId ?? 0);
         PendingInspectionGuard.markPending(m.vehicleId, tireIds: [m.tireId ?? 0]);
 
-        Get.back();
-        Get.back();
+        Get.back(closeOverlays: true);
+        if (Get.currentRoute.contains('SearchInstall')) {
+          Get.back();
+        }
 
         WidgetsBinding.instance.addPostFrameCallback((_) {
           AppSnackbar.success(
@@ -988,6 +1039,22 @@ class InstallTyreController extends GetxController {
           );
 
           await _updateTireCountLocally(m.vehicleId ?? 0);
+        if (resolvedTireId != 0) {
+          await OfflineHiveService.updateTyreDisposition(
+            tireId: resolvedTireId,
+            dispositionId: installedDispositionId.value != 0 ? installedDispositionId.value : 7,
+            dispositionName: 'Installed',
+            wheelPosition: wheelPosition,
+            vehicleId: m.vehicleId,
+            outsideTread: finalOutside,
+            middleTread: finalMiddle,
+            insideTread: finalInside,
+            currentTreadDepth: finalMiddle,
+            currentPressure: pressVal,
+            percentageWorn: calcPercentWorn,
+            comments: stillRelevant.value ? previousCommentController.text.trim() : commentsController.text.trim(),
+          );
+        }
         PendingInspectionGuard.markPending(m.vehicleId, tireIds: [m.tireId ?? 0]);
 
           Get.back();
@@ -1032,28 +1099,34 @@ class InstallTyreController extends GetxController {
     try {
       final vehicleCtrl = Get.find<VehicleInspeController>();
 
+      final hiveForOrig = (m.tireId ?? 0) > 0 ? OfflineHiveService.getTyreById(m.tireId!) : null;
       final double origTread = (tyreData?.originalTread ?? 0) > 0
           ? tyreData!.originalTread!
-          : (safeOriginalTread > 0 ? safeOriginalTread : 0.0);
+          : ((safeOriginalTread > 0)
+              ? safeOriginalTread
+              : ((hiveForOrig?.originalTread ?? 0) > 0 ? hiveForOrig!.originalTread! : 0.0));
       final double removeAt = (tyreData?.removeAt ?? 0) > 0
           ? tyreData!.removeAt!
-          : (safeRemoveAt > 0 ? safeRemoveAt : 0.0);
+          : ((safeRemoveAt > 0)
+              ? safeRemoveAt
+              : ((hiveForOrig?.removeAt ?? 0) > 0 ? hiveForOrig!.removeAt! : 0.0));
       final double currTread = (outside > 0 && middle > 0 && inside > 0)
           ? ((outside + middle + inside) / 3)
           : (middle > 0 ? middle : outside);
       final treadSrc = TyreUnitHistory.getTreadUnit(m.tireId);
       final double dispOrigTread = MeasurementHelper.toDisplayTread(origTread, sourceUnit: treadSrc);
       final double dispRemoveAt = MeasurementHelper.toDisplayTread(removeAt, sourceUnit: treadSrc);
-      final double effectiveOrig = dispOrigTread > 0 ? dispOrigTread : currTread;
-      final double denominator = (effectiveOrig - dispRemoveAt) > 0
-          ? (effectiveOrig - dispRemoveAt)
-          : (effectiveOrig > 0 ? effectiveOrig : 1.0);
-      final double effectiveRemoveAt = (effectiveOrig - dispRemoveAt) > 0 ? dispRemoveAt : 0.0;
-      final double calcPercentWorn = (currTread > 0 && effectiveOrig > 0)
-          ? (currTread >= effectiveOrig
+      final double denominator = (dispOrigTread - dispRemoveAt) > 0
+          ? (dispOrigTread - dispRemoveAt)
+          : (dispOrigTread > 0 ? dispOrigTread : 1.0);
+      final double effectiveRemoveAt = (dispOrigTread - dispRemoveAt) > 0 ? dispRemoveAt : 0.0;
+      final double calcPercentWorn = (currTread > 0 && dispOrigTread > 0)
+          ? (currTread >= dispOrigTread
               ? 0.0
               : ((1 - (currTread - effectiveRemoveAt) / denominator) * 100).clamp(0.0, 100.0))
-          : 0.0;
+          : ((tyreData?.percentageWorn != null && tyreData!.percentageWorn! > 0)
+              ? tyreData.percentageWorn!.clamp(0.0, 100.0)
+              : safePercentageWorn.clamp(0.0, 100.0));
 
       final int resolvedSizeId = tyreData?.sizeId ?? (argSizeId > 0 ? argSizeId : 0);
       final int resolvedTypeId = tyreData?.typeId ?? (argTypeId > 0 ? argTypeId : 0);
@@ -1082,7 +1155,7 @@ class InstallTyreController extends GetxController {
         tireId: m.tireId,
         tireSerialNo: tireSerialNo,
         wheelPosition: wheelPos,
-        currentTreadDepth: middle,
+        currentTreadDepth: currTread,
         outsideTread: outside,
         middleTread: middle,
         insideTread: inside,
@@ -1091,6 +1164,7 @@ class InstallTyreController extends GetxController {
         currentMiles: tireMiles,
         percentageWorn: calcPercentWorn,
         originalTread: origTread,
+        removeAt: removeAt,
         sizeId: resolvedSizeId > 0 ? resolvedSizeId : null,
         sizeName: resolvedSizeName,
         typeId: resolvedTypeId > 0 ? resolvedTypeId : null,

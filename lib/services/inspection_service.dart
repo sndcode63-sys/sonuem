@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:http/http.dart' as http;
 import 'package:collection/collection.dart';
@@ -79,6 +80,8 @@ void _log(String msg) {
 }
 
 class InspectionService {
+  /// Last failure reason (for UI snackbar on syncSingle / syncAll).
+  String? lastErrorReason;
 
   // Vehicle real-id mappings load
   static Future<void> _loadVehicleRealIdMappings() async {
@@ -397,10 +400,23 @@ class InspectionService {
     _log('saveInspectionOffline: pending operation ADD ho gaya (offline queue me)');
   }
 
+  /// Syncs any pending offline-created vehicles or tyres before inspection sync
+  /// so negative temp IDs can resolve. Called outside SyncCoordinator.runExclusive.
+  Future<void> _ensureOfflinePrerequisitesSynced() async {
+    final hasPrereqs = OfflineHiveService.getPendingOperations().any(
+      (op) => op.opType == 'createVehicle' || op.opType == 'createTyre',
+    );
+    if (!hasPrereqs) return;
+    _log('_ensureOfflinePrerequisitesSynced: pending createVehicle/createTyre found -> calling ManualSyncService.syncNow()');
+    await ManualSyncService.syncNow();
+  }
+
   //  Sync single inspection  🔘 (SYNC-SINGLE BUTTON yaha se call hota hai)
   Future<bool> syncInspection(InspectionHiveModel inspection) async {
     _log('🔘 SYNC SINGLE BUTTON PRESSED -> syncInspection() vehicleId=${inspection.vehicleId} vehicleNo=${inspection.vehicleNumber} id=${inspection.id}');
+    await _ensureOfflinePrerequisitesSynced();
     return SyncCoordinator.runExclusive<bool>(() async {
+      lastErrorReason = null;
       final allOps = OfflineHiveService.getAllPendingOps()
           .where((o) => _inspOpTypes.contains(o.opType) && !o.isSynced)
           .toList();
@@ -526,9 +542,11 @@ class InspectionService {
   }
 
   //  Sync all pending inspections  🔘 (SYNC-ALL BUTTON yaha se call hota hai)
-  Future<Map<String, int>> syncAll() async {
+  Future<Map<String, dynamic>> syncAll() async {
     _log('🔘 SYNC ALL BUTTON PRESSED -> syncAll() STARTED ==========================');
-    return SyncCoordinator.runExclusive<Map<String, int>>(() async {
+    await _ensureOfflinePrerequisitesSynced();
+    return SyncCoordinator.runExclusive<Map<String, dynamic>>(() async {
+      lastErrorReason = null;
       int success = 0, failed = 0;
       final List<PendingOperationHiveModel> failedOpsForRetry = [];
 
@@ -705,7 +723,11 @@ class InspectionService {
       }
 
       _log('syncAll: ============ FINAL RESULT -> success=$success failed=$failed ============');
-      return {'success': success, 'failed': failed};
+      return {
+        'success': success,
+        'failed': failed,
+        if (lastErrorReason != null) 'reason': lastErrorReason,
+      };
     });
   }
 
@@ -753,6 +775,7 @@ class InspectionService {
       if (_batchedOpTypes.contains(op.opType)) {
         final resolved = await OfflineHiveService.resolveBatchedTempIds(payload);
         if (resolved == null) {
+          lastErrorReason = 'Offline-created vehicle/tyre must sync first. Please use Sync All.';
           _log('_callApiForOp[${op.id}]: ❌ FAIL - nested temp vehicleId/tireId abhi resolve nahi hui (createVehicle/createTyre pehle sync hona chahiye)');
           return false;
         }
@@ -773,6 +796,7 @@ class InspectionService {
             await op.save();
             _log('_callApiForOp[${op.id}]: temp tireId=$tireIdStr -> realId=$realTireId resolve hua');
           } else {
+            lastErrorReason = 'Offline-created tyre must sync first. Please use Sync All.';
             _log('_callApiForOp[${op.id}]: ❌ FAIL - temp tireId=$tireIdStr abhi tak resolve nahi hua (createTyre pehle sync hona chahiye)');
             return false;
           }
@@ -799,6 +823,7 @@ class InspectionService {
               await op.save();
               _log('_callApiForOp[${op.id}]: temp vehicleId=$vIdStr -> realId=$resolvedId resolve hua (hive map)');
             } else {
+              lastErrorReason = 'Offline-created vehicle must sync first. Please use Sync All.';
               _log('_callApiForOp[${op.id}]: ❌ FAIL - temp vehicleId=$vIdStr abhi tak resolve nahi hua (createVehicle pehle sync hona chahiye)');
               return false;
             }
@@ -822,6 +847,10 @@ class InspectionService {
       payload.remove('inspectedTyreCount');
       payload.remove('totalTyreCount');
 
+      // Ensure originalTread is positive so backend CalculatePercentageWorn
+      // never throws DivideByZeroException.
+      OfflineHiveService.sanitizePayloadOriginalTread(payload);
+
       final uri = Uri.parse('${ApiConstants.baseUrl}${op.endpoint}');
       final headers = {
         'Content-Type': 'application/json',
@@ -837,14 +866,28 @@ class InspectionService {
       final response = op.httpMethod.toUpperCase() == 'PUT'
           ? await http
           .put(uri, headers: headers, body: body)
-          .timeout(const Duration(seconds: 30))
+          .timeout(const Duration(seconds: 60))
           : await http
           .post(uri, headers: headers, body: body)
-          .timeout(const Duration(seconds: 30));
+          .timeout(const Duration(seconds: 60));
 
       _log('_callApiForOp[${op.id}]: HTTP status=${response.statusCode} | resp=${response.body}');
 
       if (response.statusCode < 200 || response.statusCode >= 300) {
+        if (response.statusCode == 401 || response.statusCode == 403) {
+          lastErrorReason = 'Session expired. Please login again and retry sync.';
+        } else {
+          String? serverMsg;
+          try {
+            final errJson = jsonDecode(response.body);
+            if (errJson is Map) {
+              serverMsg = (errJson['errorMessage'] ?? errJson['message'])?.toString().trim();
+            }
+          } catch (_) {}
+          lastErrorReason = (serverMsg != null && serverMsg.isNotEmpty)
+              ? serverMsg
+              : 'Server error (HTTP ${response.statusCode}). If this vehicle already has a pending inspection, approve/reject it first.';
+        }
         _log('_callApiForOp[${op.id}]: ❌ FAIL - HTTP status non-2xx');
         return false;
       }
@@ -857,6 +900,12 @@ class InspectionService {
         final decoded = jsonDecode(response.body);
         if (decoded is Map && decoded.containsKey('didError')) {
           final ok = decoded['didError'] == false;
+          if (!ok) {
+            final msg = (decoded['errorMessage'] ?? decoded['message'])?.toString().trim();
+            lastErrorReason = (msg != null && msg.isNotEmpty)
+                ? msg
+                : 'Server rejected this inspection. Check if a pending inspection already exists.';
+          }
           _log('_callApiForOp[${op.id}]: didError=${decoded['didError']} -> ${ok ? "✅ SUCCESS" : "❌ FAIL (business logic error)"} msg=${decoded['message'] ?? decoded['errorMessage'] ?? ''}');
           return ok;
         }
@@ -872,7 +921,16 @@ class InspectionService {
 
       _log('_callApiForOp[${op.id}]: ✅ SUCCESS');
       return true;
+    } on TimeoutException catch (e) {
+      lastErrorReason = 'Network is slow or timed out. Please try again on a stable connection.';
+      _log('_callApiForOp[${op.id}]: ❌ TIMEOUT -> $e');
+      return false;
+    } on SocketException catch (e) {
+      lastErrorReason = 'Poor or unstable internet connection. Please check your network and retry.';
+      _log('_callApiForOp[${op.id}]: ❌ NETWORK -> $e');
+      return false;
     } catch (e) {
+      lastErrorReason = 'Connection error while syncing. Please check your network and retry.';
       _log('_callApiForOp[${op.id}]: ❌ EXCEPTION -> $e');
       return false;
     }

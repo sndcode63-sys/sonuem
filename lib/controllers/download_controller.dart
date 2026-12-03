@@ -109,12 +109,35 @@ class DownloadController extends GetxController {
       final bool initialDone = await SecureStorage.isInitialDownloadDone();
       final bool isExpired = await SecureStorage.isFullDownloadExpired();
       final bool hasLocalVehicles = OfflineHiveService.hasAnyVehicles();
-      final bool hasMaster = OfflineHiveService.hasMasterData();
+      final bool hasMaster = OfflineHiveService.hasMasterData() &&
+          (OfflineHiveService.getVehicleManufacturers().isNotEmpty ||
+              OfflineHiveService.getTireManufacturers().isNotEmpty);
       final accId = await SecureStorage.getParentAccountId();
       final locId = await SecureStorage.getLocationId();
-      final bool hasAccountReady = (accId ?? '').isNotEmpty && accId != '0' && (locId ?? '').isNotEmpty && locId != '0';
+      final int? parsedAccId = int.tryParse(accId ?? '');
+      final bool hasAccountReady = (accId ?? '').isNotEmpty &&
+          accId != '0' &&
+          (locId ?? '').isNotEmpty &&
+          locId != '0';
+      final bool hasAccountsAndLocations = OfflineHiveService.getAccounts().isNotEmpty &&
+          (parsedAccId == null ||
+              OfflineHiveService.getLocations(parentAccountId: parsedAccId).isNotEmpty);
 
-      if (!_forceFull && initialDone && (hasLocalVehicles || hasMaster) && !isExpired && hasAccountReady) {
+      if (!_forceFull &&
+          initialDone &&
+          hasLocalVehicles &&
+          hasMaster &&
+          hasAccountsAndLocations &&
+          !isExpired &&
+          hasAccountReady) {
+        // Always refresh dropdown/master data on every login so it is
+        // guaranteed to be available locally when going offline right after.
+        _update(0.60, 'Refreshing dropdown data...');
+        await Future.wait([
+          _downloadAndSaveMasterData(force: true),
+          _downloadAndSaveStatusMaster(force: true),
+          _downloadAndSaveAccountsLocations(force: true),
+        ]).catchError((_) => <void>[]);
         _update(1.0, 'Up to date ✓');
         await Future.delayed(const Duration(milliseconds: 300));
         Get.offAllNamed(AppPages.HOME);
@@ -123,9 +146,9 @@ class DownloadController extends GetxController {
 
       _update(0.18, 'Downloading data...');
       await Future.wait([
-        _downloadAndSaveMasterData(),
-        _downloadAndSaveStatusMaster(),
-        _downloadAndSaveAccountsLocations(),
+        _downloadAndSaveMasterData(force: true),
+        _downloadAndSaveStatusMaster(force: true),
+        _downloadAndSaveAccountsLocations(force: true),
         _downloadAndSaveVehicles(),
         _downloadAndSaveTyres(),
       ]);
@@ -156,10 +179,15 @@ class DownloadController extends GetxController {
     statusText.value = text;
   }
 
-  Future<void> _downloadAndSaveMasterData() async {
-    if (!_forceFull &&
+  Future<void> _downloadAndSaveMasterData({bool force = false}) async {
+    final bool hasHiveMaster = OfflineHiveService.hasMasterData() &&
+        OfflineHiveService.getMasterDataJson() != null &&
+        OfflineHiveService.getVehicleManufacturers().isNotEmpty;
+    if (!force &&
+        !_forceFull &&
+        hasHiveMaster &&
         await SecureStorage.isSectionFresh(_secMaster, maxAge: _freshWindow)) {
-      return; // already synced recently, skip network call
+      return; // already synced recently and Hive is populated, skip network call
     }
     try {
       final cookie = await SecureStorage.getCookie();
@@ -246,8 +274,9 @@ class DownloadController extends GetxController {
     }
   }
 
-  Future<void> _downloadAndSaveStatusMaster() async {
-    if (!_forceFull &&
+  Future<void> _downloadAndSaveStatusMaster({bool force = false}) async {
+    if (!force &&
+        !_forceFull &&
         await SecureStorage.isSectionFresh(_secStatus, maxAge: _freshWindow)) {
       return;
     }
@@ -293,17 +322,23 @@ class DownloadController extends GetxController {
     }
   }
 
-  Future<void> _downloadAndSaveAccountsLocations() async {
-    if (!_forceFull &&
+  Future<void> _downloadAndSaveAccountsLocations({bool force = false}) async {
+    final parentIdStr = await SecureStorage.getParentAccountId();
+    final parentId = int.tryParse(parentIdStr ?? '');
+    final bool hasHiveAccountsLocations =
+        OfflineHiveService.getAccounts().isNotEmpty &&
+        (parentId == null ||
+            OfflineHiveService.getLocations(parentAccountId: parentId).isNotEmpty);
+
+    if (!force &&
+        !_forceFull &&
+        hasHiveAccountsLocations &&
         await SecureStorage.isSectionFresh(_secAccountsLocations,
             maxAge: _freshWindow)) {
       return;
     }
     try {
       final svc = ChangeAccountService();
-
-      final parentIdStr = await SecureStorage.getParentAccountId();
-      final parentId = int.tryParse(parentIdStr ?? '');
 
       await Future.wait([
         svc

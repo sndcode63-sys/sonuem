@@ -45,25 +45,42 @@ class UpdateVehicleController extends GetxController {
 
   RxList<File> vehicleImages = <File>[].obs;
   RxBool isUploadingVehicleImages = false.obs;
+  bool isSubmittedSuccessfully = false;
+  final List<String> _sessionPickedImages = [];
   final ImagePicker _picker = ImagePicker();
 
   Future<void> loadVehicleImages(String? imagesLocation) async {
+    isSubmittedSuccessfully = false;
+    _sessionPickedImages.clear();
     vehicleImages.clear();
     final Set<String> seen = <String>{};
+    void addUnique(String raw) {
+      final clean = raw.trim();
+      if (clean.isEmpty || seen.contains(clean)) return;
+      final resolved = LocalImageCache.resolveSync(clean, vehicleId: vehicleId.value.toString());
+      final effective = (resolved != null && resolved.existsSync()) ? resolved : File(clean);
+      if (seen.contains(effective.path) || vehicleImages.any((f) => f.path == effective.path)) {
+        seen.add(clean);
+        return;
+      }
+      seen.add(clean);
+      seen.add(effective.path);
+      vehicleImages.add(effective);
+      if (clean.startsWith('http') && (resolved == null || !resolved.existsSync())) {
+        LocalImageCache.cacheNetworkImage(clean).then((cachedFile) {
+          if (cachedFile != null && cachedFile.existsSync()) {
+            final idx = vehicleImages.indexWhere((f) => f.path == clean);
+            if (idx != -1) {
+              vehicleImages[idx] = cachedFile;
+            }
+          }
+        });
+      }
+    }
+
     if (imagesLocation != null && imagesLocation.trim().isNotEmpty) {
-      for (final raw in imagesLocation.split(',').map((e) => e.trim()).where((e) => e.isNotEmpty)) {
-        if (!seen.contains(raw)) {
-          seen.add(raw);
-          final resolved = LocalImageCache.resolveSync(raw, vehicleId: vehicleId.value.toString());
-          if (resolved != null && resolved.existsSync()) {
-            vehicleImages.add(resolved);
-          } else {
-            vehicleImages.add(File(raw));
-          }
-          if (raw.startsWith('http')) {
-            LocalImageCache.cacheNetworkImage(raw);
-          }
-        }
+      for (final raw in imagesLocation.split(',')) {
+        addUnique(raw);
       }
     }
     try {
@@ -71,16 +88,7 @@ class UpdateVehicleController extends GetxController {
       final sp = prefs.getStringList('vehicle_images_${vehicleId.value}');
       if (sp != null) {
         for (final p in sp) {
-          final clean = p.trim();
-          if (clean.isNotEmpty && !seen.contains(clean)) {
-            seen.add(clean);
-            final resolved = LocalImageCache.resolveSync(clean, vehicleId: vehicleId.value.toString());
-            if (resolved != null && resolved.existsSync()) {
-              vehicleImages.add(resolved);
-            } else {
-              vehicleImages.add(File(clean));
-            }
-          }
+          addUnique(p);
         }
       }
     } catch (_) {}
@@ -103,8 +111,8 @@ class UpdateVehicleController extends GetxController {
 
       await ImageWatermarkHelper.stampImage(permanentFile);
       vehicleImages.add(permanentFile);
-      debugPrint('\x1B[32m[VEH_IMG_TRACE] added permanentFile=${permanentFile.path} total=${vehicleImages.length}\x1B[0m');
-      await _syncVehicleImagesToPrefs();
+      _sessionPickedImages.add(permanentFile.path);
+      debugPrint('\x1B[32m[VEH_IMG_TRACE] added permanentFile=${permanentFile.path} total=${vehicleImages.length} (staged locally until submit)\x1B[0m');
     } catch (e) {
       debugPrint('\x1B[31m[VEH_IMG_TRACE] Error picking vehicle image: $e\x1B[0m');
     }
@@ -113,13 +121,26 @@ class UpdateVehicleController extends GetxController {
   Future<void> removeVehicleImage(int index) async {
     if (index >= 0 && index < vehicleImages.length) {
       final file = vehicleImages.removeAt(index);
-      try {
-        if (file.existsSync() && !file.path.startsWith('http')) {
-          file.deleteSync();
-        }
-      } catch (_) {}
-      await _syncVehicleImagesToPrefs();
+      if (_sessionPickedImages.remove(file.path)) {
+        try {
+          if (file.existsSync() && !file.path.startsWith('http')) {
+            file.deleteSync();
+          }
+        } catch (_) {}
+      }
     }
+  }
+
+  void discardUnsubmittedImages() {
+    if (isSubmittedSuccessfully) return;
+    for (final path in _sessionPickedImages) {
+      vehicleImages.removeWhere((f) => f.path == path);
+      try {
+        final f = File(path);
+        if (f.existsSync()) f.deleteSync();
+      } catch (_) {}
+    }
+    _sessionPickedImages.clear();
   }
 
   Future<void> _syncVehicleImagesToPrefs() async {
@@ -277,7 +298,9 @@ class UpdateVehicleController extends GetxController {
     ever(currentKm, (v) => currentKmCtrl.text = v);
 
     _loadPreferences();
-    loadMasterData().then((_) => loadVehicleForEdit(argVehicleId));
+    loadMasterData()
+        .catchError((_) {})
+        .whenComplete(() => loadVehicleForEdit(argVehicleId));
 
     ever(manufacturer, (v) => manufacturerCtrl.text = v);
     ever(type, (v) => typeCtrl.text = v);
@@ -548,14 +571,21 @@ class UpdateVehicleController extends GetxController {
       debugPrint('\x1B[33m[VEH_IMG_TRACE] submit(): isOnline=$isOnline vehicleId=${vehicleId.value} vehicleImages=${vehicleImages.length} realPhysical=${realPhysicalFiles.length} existingRemote=${existingRemote.length}\x1B[0m');
 
       if (realPhysicalFiles.isNotEmpty && isOnline) {
-        final up = await ImageUploadService.uploadVehicleImagesKeepingExisting(
+        final up = await ImageUploadService.uploadVehicleImages(
           vehicleId: vehicleId.value,
-          newImages: realPhysicalFiles,
-          existingUrls: existingRemote,
+          images: realPhysicalFiles,
         );
-        debugPrint('\x1B[32m[VEH_IMG_TRACE] uploadVehicleImagesKeepingExisting -> success=${up.success} error=${up.error} urls=${up.urls}\x1B[0m');
+        debugPrint('\x1B[32m[VEH_IMG_TRACE] uploadVehicleImages -> success=${up.success} error=${up.error} urls=${up.urls}\x1B[0m');
         if (up.success && up.urls.isNotEmpty) {
-          resolvedImagesLocation = up.urls.toSet().join(',');
+          for (var i = 0; i < realPhysicalFiles.length && i < up.urls.length; i++) {
+            await LocalImageCache.associate(up.urls[i], realPhysicalFiles[i].path);
+          }
+          final mergedUrls = <String>{
+            ...existingRemote,
+            ...up.urls.map((u) => u.trim()).where((u) => u.startsWith('http')),
+          }.toList();
+          resolvedImagesLocation = mergedUrls.join(',');
+          vehicleImages.assignAll(mergedUrls.map((u) => File(u)));
         } else {
           resolvedImagesLocation = <String>{
             ...existingRemote,
@@ -563,12 +593,13 @@ class UpdateVehicleController extends GetxController {
           }.join(',');
         }
       } else {
-        // Offline: keep existing remote URLs + local file paths (deduplicated) so sync uploads them later.
+        // Offline or no new local files: keep existing remote URLs + local file paths (deduplicated).
         resolvedImagesLocation = <String>{
           ...existingRemote,
           ...realPhysicalFiles.map((f) => f.path),
         }.join(',');
       }
+      await _syncVehicleImagesToPrefs();
       debugPrint('\x1B[35m[VEH_IMG_TRACE] resolvedImagesLocation="$resolvedImagesLocation"\x1B[0m');
 
       final vehicle = VehicleModel(
@@ -609,6 +640,8 @@ class UpdateVehicleController extends GetxController {
       } else {
         await _vehicleService.updateVehicle(vehicle);
       }
+      isSubmittedSuccessfully = true;
+      _sessionPickedImages.clear();
 
       final distUnit = kmMilesLabel.value;
       HivePref.set('vehicle_dist_unit_${vehicle.vehicleNumber}', distUnit);
@@ -730,18 +763,28 @@ class UpdateVehicleController extends GetxController {
   }
 
   Future<void> loadMasterData() async {
-    final data = await _masterService.fetchMasterData();
+    Map<String, dynamic> data;
+    try {
+      data = await _masterService.fetchMasterData();
+    } catch (_) {
+      data = {
+        'vehicleManufacturers': OfflineHiveService.getVehicleManufacturers(),
+        'vehicleTypes': OfflineHiveService.getVehicleTypes(),
+        'vehicleModels': OfflineHiveService.getVehicleModels(),
+        'tireSizes': OfflineHiveService.getTireSizes(),
+      };
+    }
 
-    manufacturers = (data['vehicleManufacturers'] as List)
+    manufacturers = ((data['vehicleManufacturers'] as List?) ?? const [])
         .map((e) => Manufacturer.fromJson(e))
         .toList();
-    types = (data['vehicleTypes'] as List)
+    types = ((data['vehicleTypes'] as List?) ?? const [])
         .map((e) => VehicleType.fromJson(e))
         .toList();
-    models = (data['vehicleModels'] as List)
+    models = ((data['vehicleModels'] as List?) ?? const [])
         .map((e) => VehicleModelItem.fromJson(e))
         .toList();
-    tireSizes = (data['tireSizes'] as List)
+    tireSizes = ((data['tireSizes'] as List?) ?? const [])
         .map((e) => TireSize.fromJson(e))
         .where((t) => t.tireSizeName.trim().isNotEmpty)
         .toList();
@@ -1055,6 +1098,9 @@ class UpdateVehicleController extends GetxController {
 
   @override
   void onClose() {
+    if (!isSubmittedSuccessfully) {
+      discardUnsubmittedImages();
+    }
     vehicleIdCtrl.dispose();
     manufacturerCtrl.dispose();
     typeCtrl.dispose();

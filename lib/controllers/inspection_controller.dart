@@ -183,7 +183,8 @@ class InspectionController extends GetxController
       } else {
         _log('syncSingle: ❌ FAIL toast dikha rahe hain (retry baad me hoga)');
         _showSyncUnsuccessfulToast(
-          'This inspection could not be synced. It will be retried later.',
+          _service.lastErrorReason ??
+              'This inspection could not be synced. Please check your network and try again.',
         );
       }
     } catch (e) {
@@ -221,7 +222,7 @@ class InspectionController extends GetxController
       await loadData();
       _refreshHomeCount();
 
-      final success = result['success'] ?? 0;
+      final int success = (result['success'] is int) ? result['success'] as int : 0;
       _log('syncAll: success=$success remainingUnsynced=${unsyncedList.length}');
 
       if (success > 0 || unsyncedList.isEmpty) {
@@ -231,8 +232,12 @@ class InspectionController extends GetxController
         );
       } else {
         _log('syncAll: ❌ FAIL toast dikha rahe hain (kuch bhi sync nahi hua)');
+        final reason = result['reason']?.toString();
         _showSyncUnsuccessfulToast(
-          'Inspections could not be synced. They will be retried later.',
+          (reason != null && reason.isNotEmpty)
+              ? reason
+              : (_service.lastErrorReason ??
+                  'Inspections could not be synced. Please check your network and try again.'),
         );
       }
     } catch (e) {
@@ -254,7 +259,7 @@ class InspectionController extends GetxController
       snackPosition: SnackPosition.TOP,
       margin: const EdgeInsets.all(10),
       borderRadius: 8,
-      duration: const Duration(seconds: 3),
+      duration: const Duration(seconds: 5),
       icon: const Icon(Icons.check_circle, color: Colors.white),
     );
   }
@@ -268,14 +273,33 @@ class InspectionController extends GetxController
       snackPosition: SnackPosition.TOP,
       margin: const EdgeInsets.all(10),
       borderRadius: 8,
-      duration: const Duration(seconds: 3),
+      duration: const Duration(seconds: 5),
       icon: const Icon(Icons.error, color: Colors.white),
     );
+  }
+
+  bool canDeleteUnsyncedInspection(InspectionHiveModel inspection) {
+    final int? vid = int.tryParse(inspection.vehicleId.trim());
+    // Negative ID (< 0) = offline-created vehicle not yet synced to server -> allow delete.
+    // Positive ID (> 0) = vehicle already exists on server -> block delete.
+    return vid != null && vid < 0;
   }
 
   //  🔘 "DELETE" BUTTON YAHAN SE CALL HOTA HAI 🔘
   Future<void> deleteInspection(InspectionHiveModel inspection) async {
     _log('🔘 DELETE BUTTON PRESSED -> vehicleId=${inspection.vehicleId} vehicleNo=${inspection.vehicleNumber}');
+    if (!canDeleteUnsyncedInspection(inspection)) {
+      _log('deleteInspection: BLOCKED -> vehicleId=${inspection.vehicleId} already exists on server');
+      Get.snackbar(
+        'Cannot Delete',
+        'Vehicle ${inspection.vehicleNumber} already exists on the server and cannot be deleted from offline unsynced.',
+        snackPosition: SnackPosition.TOP,
+        backgroundColor: Colors.orange.shade800,
+        colorText: Colors.white,
+        duration: const Duration(seconds: 4),
+      );
+      return;
+    }
     await _service.deleteInspection(inspection.id);
     await loadData();
     _refreshHomeCount();

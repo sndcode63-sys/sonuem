@@ -181,6 +181,7 @@ class SearchInstallTireController extends GetxController {
                           : h.originalTread!)) * 100).clamp(0.0, 100.0)))
           : ((h.percentageWorn != null && h.percentageWorn! >= 0) ? h.percentageWorn : 0.0)),
       originalTread: h.originalTread,
+      removeAt: h.removeAt,
       currentHours: h.currentHours,
       currentMiles: rawMiles,
       inspectionDate: null,
@@ -230,6 +231,7 @@ class SearchInstallTireController extends GetxController {
               'tireStatusName': t.tireStatusName,
               'percentageWorn': t.percentageWorn,
               'originalTread': t.originalTread,
+              'removeAt': t.removeAt,
               'currentHours': t.currentHours,
               'currentMiles': t.currentMiles,
             },

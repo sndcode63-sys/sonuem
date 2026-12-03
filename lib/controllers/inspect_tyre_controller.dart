@@ -102,6 +102,7 @@ class InspectTyreController extends GetxController {
 
   bool isSubmittedSuccessfully = false;
   final List<String> _sessionPickedImages = [];
+  final List<String> _existingImages = [];
 
   bool _isDisposed = false;
 
@@ -612,19 +613,27 @@ class InspectTyreController extends GetxController {
 
     final treadSrc = TyreUnitHistory.getTreadUnit(tire.tireId);
     final pressureSrc = TyreUnitHistory.getPressureUnit(tire.tireId);
+    final bool alreadyConvertedByVic = Get.isRegistered<VehicleInspeController>();
 
-    final double displayOutside = MeasurementHelper.toDisplayTread(
-      tire.outsideTread ?? 0.0,
-      sourceUnit: treadSrc,
-    );
-    final double displayMiddle = MeasurementHelper.toDisplayTread(
-      tire.middleTread ?? 0.0,
-      sourceUnit: treadSrc,
-    );
-    final double displayInside = MeasurementHelper.toDisplayTread(
-      tire.insideTread ?? 0.0,
-      sourceUnit: treadSrc,
-    );
+    final double? histOut = TyreUnitHistory.getRawOutside(tire.tireId);
+    final double? histMid = TyreUnitHistory.getRawMiddle(tire.tireId);
+    final double? histIn = TyreUnitHistory.getRawInside(tire.tireId);
+
+    final double displayOutside = (histOut != null && histOut > 0)
+        ? MeasurementHelper.toDisplayTread(histOut, sourceUnit: treadSrc)
+        : (alreadyConvertedByVic
+            ? (tire.outsideTread ?? 0.0)
+            : MeasurementHelper.toDisplayTread(tire.outsideTread ?? 0.0, sourceUnit: treadSrc));
+    final double displayMiddle = (histMid != null && histMid > 0)
+        ? MeasurementHelper.toDisplayTread(histMid, sourceUnit: treadSrc)
+        : (alreadyConvertedByVic
+            ? (tire.middleTread ?? 0.0)
+            : MeasurementHelper.toDisplayTread(tire.middleTread ?? 0.0, sourceUnit: treadSrc));
+    final double displayInside = (histIn != null && histIn > 0)
+        ? MeasurementHelper.toDisplayTread(histIn, sourceUnit: treadSrc)
+        : (alreadyConvertedByVic
+            ? (tire.insideTread ?? 0.0)
+            : MeasurementHelper.toDisplayTread(tire.insideTread ?? 0.0, sourceUnit: treadSrc));
     // ✅ ROOT-CAUSE FIX: Search screen (SearchVehicleTyreController) ka
     // backend endpoint currentPressure ko ALREADY current-preference unit
     // (jaise PSI) me convert karke bhejta hai — Vehicle Diagram wale
@@ -763,19 +772,27 @@ class InspectTyreController extends GetxController {
 
       final treadSrc = TyreUnitHistory.getTreadUnit(tire.tireId);
       final pressureSrc = TyreUnitHistory.getPressureUnit(tire.tireId);
+      final bool alreadyConvertedByVic = Get.isRegistered<VehicleInspeController>();
 
-      final argOutside = MeasurementHelper.toDisplayTread(
-        tire.outsideTread ?? 0.0,
-        sourceUnit: treadSrc,
-      );
-      final argMiddle = MeasurementHelper.toDisplayTread(
-        tire.middleTread ?? 0.0,
-        sourceUnit: treadSrc,
-      );
-      final argInside = MeasurementHelper.toDisplayTread(
-        tire.insideTread ?? 0.0,
-        sourceUnit: treadSrc,
-      );
+      final double? histOut = TyreUnitHistory.getRawOutside(tire.tireId);
+      final double? histMid = TyreUnitHistory.getRawMiddle(tire.tireId);
+      final double? histIn = TyreUnitHistory.getRawInside(tire.tireId);
+
+      final argOutside = (histOut != null && histOut > 0)
+          ? MeasurementHelper.toDisplayTread(histOut, sourceUnit: treadSrc)
+          : (alreadyConvertedByVic
+              ? (tire.outsideTread ?? 0.0)
+              : MeasurementHelper.toDisplayTread(tire.outsideTread ?? 0.0, sourceUnit: treadSrc));
+      final argMiddle = (histMid != null && histMid > 0)
+          ? MeasurementHelper.toDisplayTread(histMid, sourceUnit: treadSrc)
+          : (alreadyConvertedByVic
+              ? (tire.middleTread ?? 0.0)
+              : MeasurementHelper.toDisplayTread(tire.middleTread ?? 0.0, sourceUnit: treadSrc));
+      final argInside = (histIn != null && histIn > 0)
+          ? MeasurementHelper.toDisplayTread(histIn, sourceUnit: treadSrc)
+          : (alreadyConvertedByVic
+              ? (tire.insideTread ?? 0.0)
+              : MeasurementHelper.toDisplayTread(tire.insideTread ?? 0.0, sourceUnit: treadSrc));
       // ✅ Same root-cause fix as _setInitialValuesFromTire — search se
       // aayi value already display-unit me converted hoti hai, dobara
       // convert mat karo.
@@ -801,16 +818,11 @@ class InspectTyreController extends GetxController {
               .split(',')
               .map((String e) => e.trim())
               .where((String e) => e.isNotEmpty)) {
-            final resolved = await LocalImageCache.resolveLocalFile(u, tireId: tire.tireId);
-            if (resolved != null && resolved.existsSync()) {
-              if (!localImages.any((f) => f.path == resolved.path)) {
-                localImages.add(resolved);
-              }
-            } else {
-              _injectRemoteImageUrl(u);
-              if (u.startsWith('http')) {
-                LocalImageCache.cacheNetworkImage(u);
-              }
+            if (!_existingImages.contains(u)) {
+              _existingImages.add(u);
+            }
+            if (u.startsWith('http')) {
+              LocalImageCache.cacheNetworkImage(u);
             }
           }
         }
@@ -927,13 +939,6 @@ class InspectTyreController extends GetxController {
     _preselectConditions();
   }
 
-  void _injectRemoteImageUrl(String url) {
-    final remoteFile = File(url);
-    if (!localImages.any((f) => f.path == url)) {
-      localImages.add(remoteFile);
-    }
-  }
-
   // IMAGE helpers
   Future<void> _loadSavedImages() async {
     try {
@@ -986,20 +991,11 @@ class InspectTyreController extends GetxController {
       }
 
       for (final c in candidates) {
-        final resolved = await LocalImageCache.resolveLocalFile(c, tireId: tId);
-        if (resolved != null && resolved.existsSync()) {
-          if (!localImages.any((f) => f.path == resolved.path)) {
-            localImages.add(resolved);
-          }
-        } else if (c.startsWith('http')) {
-          if (!localImages.any((f) => f.path == c)) {
-            localImages.add(File(c));
-          }
+        if (c.isNotEmpty && !_existingImages.contains(c)) {
+          _existingImages.add(c);
+        }
+        if (c.startsWith('http')) {
           LocalImageCache.cacheNetworkImage(c);
-        } else if (File(c).existsSync()) {
-          if (!localImages.any((f) => f.path == c)) {
-            localImages.add(File(c));
-          }
         }
       }
     } catch (_) {}
@@ -1008,7 +1004,10 @@ class InspectTyreController extends GetxController {
   Future<void> _saveImagePaths() async {
     try {
       final prefs = await SharedPreferences.getInstance();
-      final paths = localImages.map((f) => f.path).toList();
+      final paths = <String>{
+        ..._existingImages,
+        ...localImages.map((f) => f.path),
+      }.where((e) => e.trim().isNotEmpty).toList();
       await prefs.setStringList(_prefsKey, paths);
       final tId = tire.tireId;
       if (tId != null) {
@@ -1151,17 +1150,73 @@ class InspectTyreController extends GetxController {
     m.currentTreadDepth = avg;
 
     final treadSrc = TyreUnitHistory.getTreadUnit(tire.tireId);
+    double rawRemAt = tire.removeAt ?? 0.0;
+    double rawOrigTread = tire.originalTread ?? 0.0;
+    if ((rawOrigTread <= 0 || rawRemAt <= 0) && (tire.tireId ?? 0) != 0) {
+      final hiveT = OfflineHiveService.getTyreById(tire.tireId!);
+      if (rawOrigTread <= 0 && hiveT?.originalTread != null && hiveT!.originalTread! > 0) {
+        rawOrigTread = hiveT.originalTread!;
+      }
+      if (rawRemAt <= 0 && hiveT?.removeAt != null && hiveT!.removeAt! > 0) {
+        rawRemAt = hiveT.removeAt!;
+      }
+      if (rawOrigTread <= 0) {
+        final cachedStr = OfflineHiveService.getTireDetailCache(tire.tireId!);
+        if (cachedStr != null) {
+          try {
+            final decoded = jsonDecode(cachedStr) as Map<String, dynamic>;
+            final mm = decoded['model'] as Map<String, dynamic>?;
+            final cOrig = (mm?['originalTread'] as num?)?.toDouble() ?? 0.0;
+            if (cOrig > 0) rawOrigTread = cOrig;
+          } catch (_) {}
+        }
+      }
+      if (rawOrigTread <= 0 && Get.isRegistered<VehicleInspeController>()) {
+        final vCtrl = Get.find<VehicleInspeController>();
+        final match = vCtrl.tires.firstWhereOrNull(
+          (t) => t.tireId == tire.tireId || (tire.wheelPosition != null && t.wheelPosition == tire.wheelPosition),
+        );
+        if (match?.originalTread != null && match!.originalTread! > 0) {
+          rawOrigTread = match.originalTread!;
+        }
+      }
+    }
     final removeAt = MeasurementHelper.toDisplayTread(
-      tire.removeAt ?? 0.0,
+      rawRemAt,
       sourceUnit: treadSrc,
     );
-    final origTread = MeasurementHelper.toDisplayTread(
-      tire.originalTread ?? 0.0,
+    double origTread = MeasurementHelper.toDisplayTread(
+      rawOrigTread,
       sourceUnit: treadSrc,
     );
+    if (origTread <= 0 &&
+        tire.percentageWorn != null &&
+        tire.percentageWorn! >= 0 &&
+        tire.percentageWorn! < 100) {
+      final prevOut = tire.outsideTread ?? 0.0;
+      final prevMid = tire.middleTread ?? 0.0;
+      final prevIn = tire.insideTread ?? 0.0;
+      final prevAvg = (prevOut > 0 && prevMid > 0 && prevIn > 0)
+          ? (prevOut + prevMid + prevIn) / 3
+          : ((prevOut > 0 && prevIn > 0)
+              ? (prevOut + prevIn) / 2
+              : (tire.currentTreadDepth ?? (prevMid > 0 ? prevMid : prevOut)));
+      if (prevAvg > 0) {
+        final prevAvgDisp = MeasurementHelper.toDisplayTread(prevAvg, sourceUnit: treadSrc);
+        origTread = tire.percentageWorn! > 0
+            ? prevAvgDisp / (1.0 - (tire.percentageWorn! / 100.0))
+            : prevAvgDisp;
+      }
+    }
+    if (origTread <= 0) {
+      m.percentageWorn = (tire.percentageWorn != null && tire.percentageWorn! >= 0)
+          ? tire.percentageWorn!.clamp(0.0, 100.0)
+          : 0.0;
+      return;
+    }
     final denominator = (origTread - removeAt) > 0
         ? (origTread - removeAt)
-        : (origTread > 0 ? origTread : 1.0);
+        : origTread;
     final effRemoveAt = (origTread - removeAt) > 0 ? removeAt : 0.0;
 
     if (denominator != 0) {
@@ -1360,48 +1415,51 @@ class InspectTyreController extends GetxController {
       final realPhysicalFiles = localImages
           .where((f) => !f.path.startsWith('http'))
           .toList();
-      debugPrint('\x1B[33m[TYRE_IMG_TRACE] submit(): resolvedTireId=$resolvedTireId localImages=${localImages.length} realPhysicalFiles=${realPhysicalFiles.length}\x1B[0m');
-      // Photos must be uploaded BEFORE the save so their server URLs are
-      // part of the tyre record (`imagesLocation`). The approval screens
-      // (inspection_approval/tyre.dart) read the photos back from that
-      // record — e.g. after the app is re-installed. Upload response
-      // carries the blob URL in `message` (CreateImages doc).
-      if (realPhysicalFiles.isNotEmpty) {
-        // The server replaces the tyre's photo list with the files of the
-        // latest upload, so the photos already on the server are re-sent
-        // together with the new ones -> nothing gets lost.
-        final existingRemote = localImages
-            .where((f) => f.path.startsWith('http'))
-            .map((f) => f.path)
-            .toList();
-        debugPrint('\x1B[33m[TYRE_IMG_TRACE] calling uploadTireImagesKeepingExisting(tireId=$resolvedTireId, new=${realPhysicalFiles.length}, existing=${existingRemote.length})\x1B[0m');
-        final up = await service.uploadTireImagesKeepingExisting(
-          newImages: realPhysicalFiles,
-          existingUrls: existingRemote,
+      final existingRemote = _existingImages
+          .where((u) => u.startsWith('http'))
+          .toList();
+      final existingLocal = _existingImages
+          .where((u) => !u.startsWith('http') && File(u).existsSync())
+          .toList();
+      debugPrint('\x1B[33m[TYRE_IMG_TRACE] submit(): resolvedTireId=$resolvedTireId isInspectionFlow=$isInspectionFlow localImages=${localImages.length} realPhysicalFiles=${realPhysicalFiles.length}\x1B[0m');
+      // When inside an active Vehicle Inspection (isInspectionFlow == true),
+      // DO NOT call Tire/CreateImages (Tire Master API) here. Keep local paths
+      // staged so Vehicle Inspection submits to Pending, and Tire Master API is
+      // only updated upon Approval.
+      if (!isInspectionFlow && realPhysicalFiles.isNotEmpty) {
+        debugPrint('\x1B[33m[TYRE_IMG_TRACE] calling uploadTireImages(tireId=$resolvedTireId, new=${realPhysicalFiles.length}, existing=${existingRemote.length})\x1B[0m');
+        final upNew = await service.uploadTireImages(
+          images: realPhysicalFiles,
           tireId: resolvedTireId,
         );
-        debugPrint('\x1B[32m[TYRE_IMG_TRACE] uploadTireImagesKeepingExisting returned -> "$up"\x1B[0m');
-        if (up.isNotEmpty) {
-          imagesLocation = up;
-          final upUrls = up.split(',').map((e) => e.trim()).where((e) => e.isNotEmpty).toList();
-          for (var i = 0; i < realPhysicalFiles.length; i++) {
-            if (i < upUrls.length) {
-              await LocalImageCache.associate(upUrls[i], realPhysicalFiles[i].path);
-            }
+        debugPrint('\x1B[32m[TYRE_IMG_TRACE] uploadTireImages returned -> "$upNew"\x1B[0m');
+        if (upNew.isNotEmpty) {
+          final newUrls = upNew.split(',').map((e) => e.trim()).where((e) => e.startsWith('http')).toList();
+          for (var i = 0; i < realPhysicalFiles.length && i < newUrls.length; i++) {
+            await LocalImageCache.associate(newUrls[i], realPhysicalFiles[i].path);
           }
+          final mergedUrls = <String>{
+            ...existingRemote,
+            ...newUrls,
+          }.toList();
+          imagesLocation = mergedUrls.join(',');
           localImages.removeWhere((f) => realPhysicalFiles.any((rf) => rf.path == f.path));
-          for (final u in upUrls) {
+          for (final u in mergedUrls) {
             if (!localImages.any((f) => f.path == u)) {
               localImages.add(File(u));
             }
           }
+        } else if (existingRemote.isNotEmpty) {
+          imagesLocation = existingRemote.toSet().join(',');
         }
       }
-      if (imagesLocation.isEmpty && realPhysicalFiles.isNotEmpty) {
-        imagesLocation = realPhysicalFiles.map((f) => f.path).join(',');
-      }
-      if (imagesLocation.isEmpty && localImages.isNotEmpty) {
-        imagesLocation = localImages.map((f) => f.path).join(',');
+      if (imagesLocation.isEmpty) {
+        final mergedAll = <String>{
+          ...existingRemote,
+          ...existingLocal,
+          ...realPhysicalFiles.map((f) => f.path),
+        }.where((e) => e.trim().isNotEmpty).toList();
+        imagesLocation = mergedAll.join(',');
       }
       if (imagesLocation.isNotEmpty) {
         // Strict deduplication of URLs
@@ -1588,7 +1646,14 @@ class InspectTyreController extends GetxController {
         'wheelPosition': tire.wheelPosition ?? '',
         'percentageWorn':
         model.value.percentageWorn,
-        'originalTread': tire.originalTread ?? 0.0,
+        'originalTread': OfflineHiveService.resolveSafeOriginalTread(
+          originalTread: tire.originalTread,
+          tireId: resolvedTireId,
+          currentTreadDepth: avgTread.toDouble(),
+          outsideTread: outside.toDouble(),
+          middleTread: middle.toDouble(),
+          insideTread: inside.toDouble(),
+        ),
         'removeAt': tire.removeAt ?? 0.0,
         'pressureType': isHotPressure.value ? 'H' : 'C',
       };
@@ -1612,6 +1677,7 @@ class InspectTyreController extends GetxController {
               ct['insideTread'] = inside.toDouble();
               ct['currentTreadDepth'] = avgTread.toDouble();
               ct['currentPressure'] = pressure;
+              ct['percentageWorn'] = model.value.percentageWorn;
               ct['wearConditionId'] = selectedWearConditionsId.value;
               ct['casingConditionId'] = selectedCasingConditionId.value;
               ct['comments'] = finalComment;
@@ -1992,11 +2058,35 @@ class InspectTyreController extends GetxController {
       // 0.0 is a valid, real wear percentage (new/full-tread tyre) and must NOT
       // be replaced with an old tyre's 90% wear.
       double computedPercent = model.value.percentageWorn;
-      final double existingOrig = existing.originalTread ?? 0.0;
+      final treadSrc = TyreUnitHistory.getTreadUnit(existing.tireId);
+      final double existingOrig = MeasurementHelper.toDisplayTread(
+        existing.originalTread ?? 0.0,
+        sourceUnit: treadSrc,
+      );
       if (existingOrig > 0 && currentTreadDepth >= existingOrig) {
         computedPercent = 0.0;
       } else if (computedPercent < 0 && existing.percentageWorn != null && existing.percentageWorn! >= 0) {
         computedPercent = existing.percentageWorn!;
+      }
+
+      double resolvedOrigForDiagram = existing.originalTread ?? 0.0;
+      if (resolvedOrigForDiagram <= 0 &&
+          existing.percentageWorn != null &&
+          existing.percentageWorn! >= 0 &&
+          existing.percentageWorn! < 100) {
+        final prevOut = existing.outsideTread ?? 0.0;
+        final prevMid = existing.middleTread ?? 0.0;
+        final prevIn = existing.insideTread ?? 0.0;
+        final prevAvg = (prevOut > 0 && prevMid > 0 && prevIn > 0)
+            ? (prevOut + prevMid + prevIn) / 3
+            : ((prevOut > 0 && prevIn > 0)
+                ? (prevOut + prevIn) / 2
+                : (existing.currentTreadDepth ?? (prevMid > 0 ? prevMid : prevOut)));
+        if (prevAvg > 0) {
+          resolvedOrigForDiagram = existing.percentageWorn! > 0
+              ? prevAvg / (1.0 - (existing.percentageWorn! / 100.0))
+              : prevAvg;
+        }
       }
 
       final updated = InstalledTire(
@@ -2020,7 +2110,7 @@ class InspectTyreController extends GetxController {
         manufacturerName: existing.manufacturerName,
         mountedRimId: existing.mountedRimId,
         percentageWorn: computedPercent,
-        originalTread: existing.originalTread,
+        originalTread: resolvedOrigForDiagram > 0 ? resolvedOrigForDiagram : existing.originalTread,
         removeAt: existing.removeAt,
         dispositionId: existing.dispositionId,
         removalReasonId: existing.removalReasonId,

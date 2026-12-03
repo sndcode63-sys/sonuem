@@ -11,6 +11,7 @@ import '../routes/app_pages.dart';
 import '../utils/app_dialog.dart';
 import '../utils/reusable_dialog.dart';
 import '../utils/local_image_cache.dart';
+import '../utils/pending_inspection_guard.dart';
 import '../widgets/vehicle_daigram.dart';
 
 class UpdateVehicleView extends StatelessWidget {
@@ -53,7 +54,13 @@ class UpdateVehicleView extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final t = AppLocalizations.of(context);
-    return Scaffold(
+    return PopScope(
+      onPopInvokedWithResult: (didPop, _) {
+        if (didPop && !vc.isSubmittedSuccessfully) {
+          vc.discardUnsubmittedImages();
+        }
+      },
+      child: Scaffold(
       appBar: AppBar(
         title: Text(
           t.editVehicle,
@@ -461,7 +468,15 @@ class UpdateVehicleView extends StatelessWidget {
                           borderRadius: BorderRadius.circular(20),
                         ),
                       ),
-                      onPressed: () => _showImagePicker(context, vc, t),
+                      onPressed: () async {
+                      final allowed = await PendingInspectionGuard.canProceed(
+                        vehicleId: vc.vehicleId.value,
+                        vehicleNumber: vc.vehicleNumber.value,
+                        action: PendingBlockedAction.uploadImage,
+                      );
+                      if (!allowed || !context.mounted) return;
+                      _showImagePicker(context, vc, t);
+                    },
                       icon: const Icon(
                         Icons.camera_alt,
                         color: Colors.red,
@@ -669,6 +684,7 @@ class UpdateVehicleView extends StatelessWidget {
                     message: t.cancelRequestMessage,
                     okText: t.cancelRequestYes,
                     onOk: () {
+                      vc.discardUnsubmittedImages();
                       Get.back();
                       WidgetsBinding.instance.addPostFrameCallback((_) {
                         Get.offAllNamed(AppPages.HOME);
@@ -684,6 +700,7 @@ class UpdateVehicleView extends StatelessWidget {
             ],
           ),
         ),
+      ),
       ),
     );
   }
@@ -1107,29 +1124,46 @@ class UpdateVehicleView extends StatelessWidget {
   void _showImagePicker(BuildContext context, UpdateVehicleController vc, AppLocalizations t) {
     showModalBottomSheet(
       context: context,
+      backgroundColor: Colors.white,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
       ),
       builder: (_) => SafeArea(
-        child: Wrap(
-          children: [
-            ListTile(
-              leading: const Icon(Icons.camera_alt, color: Colors.red),
-              title: Text(t.takePhoto),
-              onTap: () {
-                Navigator.pop(context);
-                vc.pickVehicleImage(ImageSource.camera);
-              },
-            ),
-            ListTile(
-              leading: const Icon(Icons.photo_library, color: Colors.red),
-              title: Text(t.chooseFromGallery),
-              onTap: () {
-                Navigator.pop(context);
-                vc.pickVehicleImage(ImageSource.gallery);
-              },
-            ),
-          ],
+        bottom: true,
+        top: false,
+        child: Container(
+          padding: const EdgeInsets.all(16),
+          child: Wrap(
+            children: [
+              ListTile(
+                title: Center(
+                  child: Text(t.takePhoto,
+                      style: const TextStyle(color: Colors.black)),
+                ),
+                onTap: () {
+                  Navigator.pop(context);
+                  vc.pickVehicleImage(ImageSource.camera);
+                },
+              ),
+              ListTile(
+                title: Center(
+                  child: Text(t.chooseFromGallery,
+                      style: const TextStyle(color: Colors.black)),
+                ),
+                onTap: () {
+                  Navigator.pop(context);
+                  vc.pickVehicleImage(ImageSource.gallery);
+                },
+              ),
+              ListTile(
+                title: Center(
+                  child: Text(t.cancel,
+                      style: const TextStyle(color: Colors.black)),
+                ),
+                onTap: () => Navigator.pop(context),
+              ),
+            ],
+          ),
         ),
       ),
     );

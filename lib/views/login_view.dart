@@ -55,24 +55,26 @@ class _LoginViewState extends State<LoginView> {
         backgroundColor: AppColors.primary,
         resizeToAvoidBottomInset: true,
         body: SafeArea(
-          child: Builder(
-            builder: (context) {
-              // Keyboard khula ho to logo apne aap chhota ho jata hai (Flexible +
-              // FittedBox), footer hide hota hai. Koi scroll nahi, sab kuch
-              // screen par fit.
+          child: LayoutBuilder(
+            builder: (context, constraints) {
               final keyboardOpen = MediaQuery.of(context).viewInsets.bottom > 0;
-              return Padding(
+              final double vPad = keyboardOpen ? 6 : 12;
+              return SingleChildScrollView(
+                keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
                 padding: EdgeInsets.symmetric(
                   horizontal: 24,
-                  vertical: keyboardOpen ? 6 : 12,
+                  vertical: vPad,
                 ),
-                child: Column(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  crossAxisAlignment: CrossAxisAlignment.center,
-                  children: [
-                    // Top Header / Logo
-                    Flexible(
-                      child: Padding(
+                child: ConstrainedBox(
+                  constraints: BoxConstraints(
+                    minHeight: (constraints.maxHeight - (vPad * 2)).clamp(0.0, double.infinity),
+                  ),
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    crossAxisAlignment: CrossAxisAlignment.center,
+                    children: [
+                      // Top Header / Logo
+                      Padding(
                         padding: EdgeInsets.only(
                           top: keyboardOpen ? 4 : 10,
                           bottom: keyboardOpen ? 4 : 15,
@@ -102,7 +104,6 @@ class _LoginViewState extends State<LoginView> {
                           ),
                         ),
                       ),
-                    ),
 
                     // Login Card
                     Container(
@@ -245,7 +246,8 @@ class _LoginViewState extends State<LoginView> {
                         ],
                       ),
                     ),
-                  ],
+                    ],
+                  ),
                 ),
               );
             },

@@ -36,6 +36,8 @@ class _VehicleViewState extends State<VehicleView> {
   String get kmMilesLabel => MeasurementHelper.distanceLabel;
 
   VehicleInspeController? _inspeController;
+  int? _initialVehicleId;
+  String? _inspeTag;
 
   @override
   void initState() {
@@ -93,16 +95,21 @@ class _VehicleViewState extends State<VehicleView> {
         t = null;
       }
 
-      int? vehicleId;
-      final rawArgs = Get.arguments;
-      if (rawArgs is int) {
-        vehicleId = rawArgs;
-      } else if (rawArgs is String) {
-        vehicleId = int.tryParse(rawArgs);
-      } else if (rawArgs is VehicleModel) {
-        vehicleId = rawArgs.vehicleId;
-      } else if (rawArgs is Map) {
-        vehicleId = int.tryParse(rawArgs['vehicleId']?.toString() ?? '');
+      int? vehicleId = _initialVehicleId;
+      if (vehicleId == null) {
+        final rawArgs = Get.arguments;
+        if (rawArgs is int) {
+          vehicleId = rawArgs;
+        } else if (rawArgs is String) {
+          vehicleId = int.tryParse(rawArgs);
+        } else if (rawArgs is VehicleModel) {
+          vehicleId = rawArgs.vehicleId;
+        } else if (rawArgs is Map) {
+          vehicleId = int.tryParse(rawArgs['vehicleId']?.toString() ?? '');
+        }
+        if (vehicleId != null) {
+          _initialVehicleId = vehicleId;
+        }
       }
 
       if (vehicleId == null) {
@@ -115,31 +122,22 @@ class _VehicleViewState extends State<VehicleView> {
         return;
       }
 
-      // FIX: Only create a fresh VehicleInspeController if one isn't already
-      // registered for this vehicle. Force-deleting and re-`Get.put`-ing on
-      // every call swaps the observable instance out from under any Obx
-      // that is still mounting for the previous frame, which is what was
-      // triggering the "improper use of GetX/Obx" crash.
-      final bool alreadyRegistered =
-      Get.isRegistered<VehicleInspeController>();
-      final bool sameVehicle = alreadyRegistered &&
-          Get.find<VehicleInspeController>().vehicleId.value ==
-              vehicleId.toString();
+      // Use a dedicated tagged VehicleInspeController for View Vehicle so
+      // global Get.delete<VehicleInspeController>() calls in Inspect/Install/Remove
+      // flows never wipe out the View Vehicle diagram.
+      final String tag = 'view_vehicle_$vehicleId';
+      _inspeTag = tag;
 
-      if (alreadyRegistered && !sameVehicle) {
-        Get.delete<VehicleInspeController>(force: true);
-      }
-
-      if (!Get.isRegistered<VehicleInspeController>()) {
-        _inspeController = Get.put(VehicleInspeController());
+      if (!Get.isRegistered<VehicleInspeController>(tag: tag)) {
+        _inspeController = Get.put(VehicleInspeController(), tag: tag);
         _inspeController!.vehicleId.value = vehicleId.toString();
       } else {
-        _inspeController = Get.find<VehicleInspeController>();
-      }
-
-      if (_inspeController != null &&
-          _inspeController!.inspectionResponse.value == null) {
-        _inspeController!.fetchInspectionData();
+        _inspeController = Get.find<VehicleInspeController>(tag: tag);
+        if (_inspeController != null &&
+            _inspeController!.inspectionResponse.value == null &&
+            !_inspeController!.isLoading.value) {
+          _inspeController!.fetchInspectionData();
+        }
       }
 
       if (vehicleId < 0) {
@@ -172,19 +170,6 @@ class _VehicleViewState extends State<VehicleView> {
         }
       }
 
-      // FIX: Removed the duplicate explicit fetchInspectionData() call.
-      // VehicleInspeController already triggers this from its own onInit()
-      // when Get.put() creates it, so calling it again here was firing the
-      // request twice per load (visible in the logs as two back-to-back
-      // "fetchInspectionData() CALLED" lines) and mutating the observable
-      // response while the Obx below was still mounting for the first
-      // frame. If your controller does NOT call it from onInit(), re-add a
-      // single call here wrapped in a post-frame callback instead:
-      //
-      // WidgetsBinding.instance.addPostFrameCallback((_) {
-      //   _inspeController?.fetchInspectionData();
-      // });
-
       try {
         final freshVehicle = await _vehicleService.getVehicleById(vehicleId);
         if (freshVehicle != null && mounted) {
@@ -215,8 +200,15 @@ class _VehicleViewState extends State<VehicleView> {
 
   VehicleModel? _parseVehicleFromCache(String jsonString) {
     try {
-      final map = jsonDecode(jsonString) as Map<String, dynamic>;
-      return VehicleModel.fromJson(map);
+      final decoded = jsonDecode(jsonString);
+      if (decoded is Map<String, dynamic>) {
+        final modelMap = decoded['model'];
+        if (modelMap is Map<String, dynamic>) {
+          return VehicleModel.fromJson(modelMap);
+        }
+        return VehicleModel.fromJson(decoded);
+      }
+      return null;
     } catch (e) {
       return null;
     }
@@ -373,41 +365,39 @@ class _VehicleViewState extends State<VehicleView> {
                   ? const Padding(
                 padding: EdgeInsets.symmetric(vertical: 20),
                 child: Center(
-                  child: CircularProgressIndicator(
-                      color: Colors.red),
+                  child: CircularProgressIndicator(color: Colors.red),
                 ),
               )
                   : Obx(
                 key: ValueKey(_inspeController.hashCode),
                     () {
-                  if (!Get.isRegistered<VehicleInspeController>()) {
-                    return const SizedBox.shrink();
-                  }
-                  final ctrl = _inspeController;
-                  if (ctrl == null) return const SizedBox.shrink();
+                  final ctrl = _inspeController!;
+                  final bool loading = ctrl.isLoading.value;
+                  final int tireCount = ctrl.tires.length;
+                  final hasResp = ctrl.inspectionResponse.value != null;
 
-                  final response = ctrl.inspectionResponse.value;
-                  if (response == null) {
-                    return Padding(
-                      padding: const EdgeInsets.symmetric(
-                          vertical: 20),
+                  if (loading && tireCount == 0 && !hasResp) {
+                    return const Padding(
+                      padding: EdgeInsets.symmetric(vertical: 20),
                       child: Center(
-                        child: Text(
-                          t.noDataAvailable,
-                          style: const TextStyle(
-                              color: Colors.grey),
-                        ),
+                        child: CircularProgressIndicator(color: Colors.red),
                       ),
                     );
                   }
+
+                  final String resolvedAxle =
+                      (vehicle?.axleConfig?.trim().isNotEmpty == true)
+                          ? vehicle!.axleConfig!
+                          : ((ctrl.model?.axleConfig?.trim().isNotEmpty == true)
+                              ? ctrl.model!.axleConfig!
+                              : '22');
+
                   return IgnorePointer(
                     child: VehicleDiagram(
                       tires: ctrl.tires,
                       vehicleId: parsedVehicleId,
-                      vehicleNumber:
-                      vehicle?.vehicleNumber ?? '',
-                      axleConfig:
-                      vehicle?.axleConfig ?? '22',
+                      vehicleNumber: vehicle?.vehicleNumber ?? '',
+                      axleConfig: resolvedAxle,
                       isEditMode: true,
                     ),
                   );
@@ -514,8 +504,10 @@ class _VehicleViewState extends State<VehicleView> {
           child: InkWell(
             borderRadius: BorderRadius.circular(10),
             onTap: () async {
+              final route = ModalRoute.of(context);
               await Get.to(() => const VehicleInspeView(), arguments: vehicle?.vehicleId);
-              if (mounted) {
+              if (mounted && (route?.isCurrent ?? false)) {
+                _inspeController?.fetchInspectionData();
                 _loadVehicle();
               }
             },
@@ -555,11 +547,11 @@ class _VehicleViewState extends State<VehicleView> {
 
   @override
   void dispose() {
-    if (Get.isRegistered<VehicleInspeController>()) {
+    if (_inspeTag != null && Get.isRegistered<VehicleInspeController>(tag: _inspeTag)) {
       try {
-        final registered = Get.find<VehicleInspeController>();
+        final registered = Get.find<VehicleInspeController>(tag: _inspeTag);
         if (identical(registered, _inspeController)) {
-          Get.delete<VehicleInspeController>(force: true);
+          Get.delete<VehicleInspeController>(tag: _inspeTag, force: true);
         }
       } catch (_) {}
     }

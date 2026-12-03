@@ -205,8 +205,7 @@ class PreferencesController extends GetxController {
       final localPressure = HivePref.get<String>('pref_pressure') ?? SecureStorage.getPreferenceSync('pressure');
       final localLangDisplay = HivePref.get<String>('pref_language_display') ?? SecureStorage.getPreferenceSync('language_display');
       final localLangCode = HivePref.get<String>('pref_language_code') ?? SecureStorage.getPreferenceSync('language_code');
-      final isUserExplicitlySet = HivePref.get<bool>('pref_user_explicitly_set') == true ||
-          (localMeasurement != null && localMeasurement.isNotEmpty);
+      final isUserExplicitlySet = HivePref.get<bool>('pref_user_explicitly_set') == true;
 
       final prefs = await service.fetchPreferences(username);
       if (prefs == null) {
@@ -426,7 +425,15 @@ class PreferencesController extends GetxController {
         // );
       }
 
-      Get.offAllNamed(AppPages.DOWNLOAD);
+      debugPrint('\x1B[35m[PREF_TRACE] Update savedToServer=$savedToServer measure=${selectedMeasurement.value} pressure=${selectedPressure.value} lang=${selectedLanguage.value}\x1B[0m');
+
+      if (Get.key.currentState?.canPop() == true) {
+        debugPrint('\x1B[32m[PREF_TRACE] Navigating back via Get.back()\x1B[0m');
+        Get.back();
+      } else {
+        debugPrint('\x1B[32m[PREF_TRACE] Navigating via Get.offAllNamed(HOME)\x1B[0m');
+        Get.offAllNamed(AppPages.HOME);
+      }
 
     } catch (e) {
       Get.snackbar('Error', e.toString(), snackPosition: SnackPosition.BOTTOM);

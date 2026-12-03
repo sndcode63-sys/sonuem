@@ -4,6 +4,7 @@ import 'package:hive_flutter/hive_flutter.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../models/offline_hive_adaptive.dart';
 import '../models/offline_hive_models.dart';
+import '../utils/tyre_unit_history.dart';
 
 class OfflineHiveService {
   // ─── Box Names
@@ -503,6 +504,7 @@ class OfflineHiveService {
       double hours,
       double miles, {
         String? lastRecordedDate,
+        bool allowZero = false,
       }) async {
     VehicleHiveModel? v;
     try {
@@ -510,8 +512,8 @@ class OfflineHiveService {
     } catch (_) {
       return;
     }
-    if (hours > 0) v.currentHours = hours;
-    if (miles > 0) v.currentMiles = miles;
+    if (allowZero ? hours >= 0 : hours > 0) v.currentHours = hours;
+    if (allowZero ? miles >= 0 : miles > 0) v.currentMiles = miles;
 
     if (lastRecordedDate != null && lastRecordedDate.isNotEmpty) {
       v.lastRecordedDate = lastRecordedDate;
@@ -1077,9 +1079,11 @@ class OfflineHiveService {
     double? currentPressure,
     double? currentHours,
     double? currentMiles,
+    double? percentageWorn,
     int? wearConditionId,
     int? casingConditionId,
     String? comments,
+    bool allowZeroReadings = false,
   }) async {
     TyreHiveModel? t;
     try {
@@ -1119,13 +1123,16 @@ class OfflineHiveService {
     if (wheelPosition != null) t.wheelPosition = wheelPosition.isEmpty ? null : wheelPosition;
     if (vehicleId != null) t.vehicleId = (vehicleId == 0) ? null : vehicleId;
 
-    if (outsideTread != null && outsideTread > 0) t.outsideTread = outsideTread;
-    if (middleTread != null && middleTread > 0) t.middleTread = middleTread;
-    if (insideTread != null && insideTread > 0) t.insideTread = insideTread;
-    if (currentTreadDepth != null && currentTreadDepth > 0) t.currentTreadDepth = currentTreadDepth;
-    if (currentPressure != null && currentPressure > 0) t.currentPressure = currentPressure;
+    if (outsideTread != null && (allowZeroReadings ? outsideTread >= 0 : outsideTread > 0)) t.outsideTread = outsideTread;
+    if (middleTread != null && (allowZeroReadings ? middleTread >= 0 : middleTread > 0)) t.middleTread = middleTread;
+    if (insideTread != null && (allowZeroReadings ? insideTread >= 0 : insideTread > 0)) t.insideTread = insideTread;
+    if (currentTreadDepth != null && (allowZeroReadings ? currentTreadDepth >= 0 : currentTreadDepth > 0)) t.currentTreadDepth = currentTreadDepth;
+    if (currentPressure != null && (allowZeroReadings ? currentPressure >= 0 : currentPressure > 0)) t.currentPressure = currentPressure;
     if (currentHours != null && currentHours > 0) t.currentHours = currentHours;
     if (currentMiles != null && currentMiles > 0) t.currentMiles = currentMiles;
+    if (percentageWorn != null && percentageWorn >= 0) {
+      t.percentageWorn = percentageWorn.clamp(0.0, 100.0);
+    }
     if (wearConditionId != null && wearConditionId > 0) t.wearConditionId = wearConditionId;
     if (casingConditionId != null && casingConditionId > 0) t.casingConditionId = casingConditionId;
     if (comments != null && comments.isNotEmpty) t.comments = comments;
@@ -1221,12 +1228,21 @@ class OfflineHiveService {
             : (int.tryParse(rawVehicleId?.toString() ?? '0') ?? 0);
         final wheelPos = payload['wheelPosition']?.toString() ?? '';
 
+        double? toNum(dynamic v) => v is num ? v.toDouble() : double.tryParse('${v ?? ''}');
         await updateTyreDisposition(
           tireId: tIdInt,
           dispositionId: 7, // Installed
           dispositionName: 'Installed',
           vehicleId: vIdInt,
           wheelPosition: wheelPos,
+          outsideTread: toNum(payload['outsideTread']),
+          middleTread: toNum(payload['middleTread']),
+          insideTread: toNum(payload['insideTread']),
+          currentTreadDepth: toNum(payload['currentTreadDepth']),
+          currentPressure: toNum(payload['currentPressure']),
+          currentHours: toNum(payload['currentHours']),
+          currentMiles: toNum(payload['currentMiles']),
+          percentageWorn: toNum(payload['percentageWorn']),
         );
       } else {
         return;
@@ -1307,7 +1323,10 @@ class OfflineHiveService {
       t.insideTread = _toDoubleSafe(payload['insideTread']);
     }
     if (payload['currentPressure'] != null) {
-      t.currentPressure = _toDoubleSafe(payload['currentPressure']);
+      final histPress = TyreUnitHistory.getRawPressure(t.tireId);
+      t.currentPressure = (histPress != null && histPress == 0.0)
+          ? 0.0
+          : _toDoubleSafe(payload['currentPressure']);
     }
     if (payload['wearConditionId'] != null) {
       t.wearConditionId = _toIntSafe(payload['wearConditionId']);
@@ -1315,11 +1334,13 @@ class OfflineHiveService {
     if (payload['casingConditionId'] != null) {
       t.casingConditionId = _toIntSafe(payload['casingConditionId']);
     }
-    if (payload['originalTread'] != null) {
-      t.originalTread = _toDoubleSafe(payload['originalTread']);
+    final incomingOrig = _toDoubleSafe(payload['originalTread']);
+    if (incomingOrig != null && incomingOrig > 0) {
+      t.originalTread = incomingOrig;
     }
-    if (payload['removeAt'] != null) {
-      t.removeAt = _toDoubleSafe(payload['removeAt']);
+    final incomingRem = _toDoubleSafe(payload['removeAt']);
+    if (incomingRem != null && incomingRem > 0) {
+      t.removeAt = incomingRem;
     }
     if (payload['purchasedTread'] != null) {
       t.purchasedTread = _toDoubleSafe(payload['purchasedTread']);
@@ -1800,6 +1821,84 @@ class OfflineHiveService {
       }
     }
     return copy;
+  }
+
+  /// Resolves a positive `originalTread` so backend
+  /// `DataCalculator.CalculatePercentageWorn` never divides by zero.
+  static double resolveSafeOriginalTread({
+    double? originalTread,
+    int? tireId,
+    double? currentTreadDepth,
+    double? outsideTread,
+    double? middleTread,
+    double? insideTread,
+  }) {
+    if (originalTread != null && originalTread > 0) return originalTread;
+
+    if (tireId != null && tireId != 0) {
+      final cachedStr = getTireDetailCache(tireId);
+      if (cachedStr != null) {
+        try {
+          final decoded = jsonDecode(cachedStr) as Map<String, dynamic>;
+          final m = decoded['model'] as Map<String, dynamic>?;
+          final cachedOrig = _toDoubleSafe(m?['originalTread']);
+          if (cachedOrig != null && cachedOrig > 0) return cachedOrig;
+        } catch (_) {}
+      }
+      final hiveTyre = getTyreById(tireId);
+      if (hiveTyre?.originalTread != null && hiveTyre!.originalTread! > 0) {
+        return hiveTyre.originalTread!;
+      }
+    }
+
+    if (currentTreadDepth != null && currentTreadDepth > 0) {
+      return currentTreadDepth;
+    }
+
+    final readings = [outsideTread, middleTread, insideTread]
+        .whereType<double>()
+        .where((v) => v > 0)
+        .toList();
+    if (readings.isNotEmpty) {
+      return readings.reduce((a, b) => a > b ? a : b);
+    }
+
+    return 1.0;
+  }
+
+  /// Ensures `originalTread` is positive on both batched (`inspectionList`,
+  /// `tireList`) and flat tire payloads before sending to the backend.
+  static void sanitizePayloadOriginalTread(Map<String, dynamic> payload) {
+    void fixMap(Map m) {
+      if (!m.containsKey('originalTread') &&
+          !m.containsKey('tireId') &&
+          !m.containsKey('outsideTread')) {
+        return;
+      }
+      final orig = _toDoubleSafe(m['originalTread']);
+      if (orig != null && orig > 0) return;
+      final tireId = int.tryParse(m['tireId']?.toString() ?? '');
+      m['originalTread'] = resolveSafeOriginalTread(
+        originalTread: orig,
+        tireId: tireId,
+        currentTreadDepth: _toDoubleSafe(m['currentTreadDepth']),
+        outsideTread: _toDoubleSafe(m['outsideTread']),
+        middleTread: _toDoubleSafe(m['middleTread']),
+        insideTread: _toDoubleSafe(m['insideTread']),
+      );
+    }
+
+    for (final k in const ['inspectionList', 'tireList']) {
+      final l = payload[k];
+      if (l is List) {
+        for (final e in l) {
+          if (e is Map) fixMap(e);
+        }
+      }
+    }
+    if (payload.containsKey('originalTread')) {
+      fixMap(payload);
+    }
   }
 
   /// Offline create hue vehicles jinka temp inspection abhi server tak nahi

@@ -684,6 +684,25 @@ class _InspectionCard extends StatelessWidget {
       InspectionHiveModel item,
       AppLocalizations t,
       ) {
+    if (!ctrl.canDeleteUnsyncedInspection(item)) {
+      showDialog(
+        context: context,
+        builder: (_) => AlertDialog(
+          title: const Text('Cannot Delete'),
+          content: Text(
+            'Vehicle ${item.vehicleNumber} already exists on the server and cannot be deleted from offline unsynced.',
+          ),
+          actions: [
+            ElevatedButton(
+              onPressed: () => Navigator.pop(context),
+              style: ElevatedButton.styleFrom(backgroundColor: Colors.red),
+              child: const Text('OK', style: TextStyle(color: Colors.white)),
+            ),
+          ],
+        ),
+      );
+      return;
+    }
     showDialog(
       context: context,
       builder: (_) => AlertDialog(

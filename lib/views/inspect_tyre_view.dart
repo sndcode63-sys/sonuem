@@ -487,23 +487,123 @@ class _InspectTyreViewState extends State<InspectTyreView> {
                   const SizedBox(height: 12),
 
                   Obx(() {
-                    if (controller.localImages.isEmpty) return const SizedBox.shrink();
-                    return Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 6),
-                      child: Row(
-                        children: [
-                          const Icon(Icons.check_circle, color: Colors.green, size: 18),
-                          const SizedBox(width: 6),
-                          Text(
-                            '${controller.localImages.length} image(s) selected',
-                            style: const TextStyle(fontSize: 13, color: Colors.green, fontWeight: FontWeight.w600),
+                    if (controller.isUploadingImages.value && controller.localImages.isEmpty) {
+                      return const Padding(
+                        padding: EdgeInsets.symmetric(vertical: 12),
+                        child: Center(child: CircularProgressIndicator()),
+                      );
+                    }
+                    if (controller.localImages.isEmpty) {
+                      return const SizedBox.shrink();
+                    }
+                    return Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          t.uploadedImages,
+                          style: const TextStyle(
+                            fontSize: 16,
+                            fontWeight: FontWeight.bold,
                           ),
-                        ],
-                      ),
+                        ),
+                        const SizedBox(height: 12),
+                        SizedBox(
+                          height: 220,
+                          child: ListView.builder(
+                            scrollDirection: Axis.horizontal,
+                            itemCount: controller.localImages.length,
+                            itemBuilder: (_, i) {
+                              final imageFile = controller.localImages[i];
+                              final path = imageFile.path;
+                              final isHttp = path.startsWith('http');
+                              final cachedLocal = isHttp
+                                  ? LocalImageCache.resolveSync(
+                                      path,
+                                      tireId: controller.tire.tireId?.toString(),
+                                    )
+                                  : null;
+
+                              return Padding(
+                                padding: const EdgeInsets.only(right: 12.0, top: 8, bottom: 8),
+                                child: Stack(
+                                  clipBehavior: Clip.none,
+                                  children: [
+                                    Container(
+                                      width: 200,
+                                      height: 200,
+                                      decoration: BoxDecoration(
+                                        border: Border.all(color: Colors.grey.shade400),
+                                        borderRadius: BorderRadius.circular(12),
+                                        color: Colors.white,
+                                      ),
+                                      child: ClipRRect(
+                                        borderRadius: BorderRadius.circular(10),
+                                        child: LocalImageCache.safeFileExists(cachedLocal) && cachedLocal != null
+                                            ? Image.file(
+                                                cachedLocal,
+                                                fit: BoxFit.cover,
+                                                cacheWidth: 400,
+                                                cacheHeight: 400,
+                                                errorBuilder: (_, __, ___) => const Icon(Icons.broken_image, size: 50),
+                                              )
+                                            : isHttp
+                                                ? Image.network(
+                                                    path,
+                                                    fit: BoxFit.cover,
+                                                    cacheWidth: 400,
+                                                    cacheHeight: 400,
+                                                    errorBuilder: (_, __, ___) => const Icon(Icons.broken_image, size: 50),
+                                                  )
+                                                : LocalImageCache.safeFileExists(imageFile)
+                                                    ? Image.file(
+                                                        imageFile,
+                                                        fit: BoxFit.cover,
+                                                        cacheWidth: 400,
+                                                        cacheHeight: 400,
+                                                        errorBuilder: (_, __, ___) => const Icon(Icons.broken_image, size: 50),
+                                                      )
+                                                    : const Center(
+                                                        child: Icon(Icons.broken_image, size: 50),
+                                                      ),
+                                      ),
+                                    ),
+                                    Positioned(
+                                      top: -8,
+                                      right: -8,
+                                      child: GestureDetector(
+                                        onTap: () {
+                                          DialogHelper.showConfirm(
+                                            title: t.confirmRemove,
+                                            message: t.areYouSureRemoveImage,
+                                            confirmText: t.yes,
+                                            cancelText: t.no,
+                                            onConfirm: () => controller.removeLocalImage(i),
+                                          );
+                                        },
+                                        child: Container(
+                                          padding: const EdgeInsets.all(6),
+                                          decoration: const BoxDecoration(
+                                            color: Colors.red,
+                                            shape: BoxShape.circle,
+                                          ),
+                                          child: const Icon(
+                                            Icons.close,
+                                            color: Colors.white,
+                                            size: 18,
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              );
+                            },
+                          ),
+                        ),
+                        const SizedBox(height: 12),
+                      ],
                     );
                   }),
-
-                  const SizedBox(height: 12),
 
                   _actionCard('${t.remove} ${LocaleHelper.tyreName(context)}', t.remove, Icons.delete, () {
                     Get.toNamed(

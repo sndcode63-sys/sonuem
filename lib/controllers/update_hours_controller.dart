@@ -563,7 +563,7 @@ class UpdateHoursController extends GetxController {
           try {
             t.save();
           } catch (_) {}
-          if (t.tireId > 0 && kmDelta > 0) {
+          if (t.tireId != 0 && kmDelta > 0) {
             TyreUnitHistory.recordRawReadings(tireId: t.tireId, miles: t.currentMiles);
           }
         }

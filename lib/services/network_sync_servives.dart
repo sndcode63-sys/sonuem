@@ -18,6 +18,7 @@ import '../controllers/all_tyre_controller.dart';
 import '../models/tyre_model.dart';
 import '../utils/hive_prefe.dart';
 import '../utils/local_image_cache.dart';
+import '../utils/tyre_unit_history.dart';
 
 // 🔧 DEBUG: tag "[SYNC-NET]" se console/logcat me filter karo
 void _log(String msg) {
@@ -402,6 +403,8 @@ class ManualSyncService {
               }
             } catch (_) {}
 
+            TyreUnitHistory.migrateTempId(tempId, realId);
+
             await OfflineHiveService.replaceTyreTempId(
               tempId: int.tryParse(tempId) ?? 0,
               realId: realId,
@@ -538,6 +541,12 @@ class ManualSyncService {
           _log('updateVehicle[${op.id}]: result=${success ? "✅ SUCCESS" : "❌ FAIL"}');
 
           if (success) {
+            if (vIdForImages.isNotEmpty) {
+              final remoteUrls = _syncHttpUrls([payload['imagesLocation']?.toString()]);
+              if (remoteUrls.isNotEmpty) {
+                await prefs.setStringList('vehicle_images_$vIdForImages', remoteUrls);
+              }
+            }
             await OfflineHiveService.markOperationSynced(op.id);
             result.successCount++;
             final resolvedVId = payload['vehicleId'];
@@ -831,8 +840,9 @@ class ManualSyncService {
                   );
                   if (merged != null) {
                     payload['imagesLocation'] = merged;
+                    final remoteOnly = _syncHttpUrls([merged]);
                     await prefs.setStringList(
-                        'vehicle_images_$vIdForImages', merged.split(','));
+                        'vehicle_images_$vIdForImages', remoteOnly);
                     _log('vehicleInspect[${op.id}]: image upload ✅ SUCCESS -> $merged');
                   }
                 }
@@ -857,12 +867,9 @@ class ManualSyncService {
                   );
                   if (merged != null) {
                     payload['imagesLocation'] = merged;
-                    final combined = <String>{
-                      ...merged.split(','),
-                      ...prefList.where((p) => !p.startsWith('http')),
-                    }.toList();
+                    final remoteOnly = _syncHttpUrls([merged]);
                     await prefs.setStringList(
-                        'inspect_tire_images_$tireIdForImages', combined);
+                        'inspect_tire_images_$tireIdForImages', remoteOnly);
                     _log('inspectTyre[${op.id}]: image upload ✅ SUCCESS -> $merged');
                   }
                 }
@@ -874,33 +881,37 @@ class ManualSyncService {
             if (op.opType == 'vehicleInspectApprovalTemp' ||
                 op.opType == 'vehicleInspectDirect') {
               try {
-                // 1. Vehicle images (local photos + images already on server)
-                final vehicleList = payload['vehicleList'] as List?;
-                if (vehicleList != null && vehicleList.isNotEmpty && vehicleList.first is Map) {
-                  final vMap = vehicleList.first as Map<String, dynamic>;
-                  final vId = vMap['vehicleId']?.toString() ?? payload['vehicleId']?.toString() ?? '';
-                  if (vId.isNotEmpty) {
-                    final prefList = prefs.getStringList('vehicle_images_$vId') ??
-                        prefs.getStringList('pending_images_$vId') ?? [];
-                    final merged = await _syncMergeVehicleImages(
-                      vehicleId: vId,
-                      sources: [vMap['imagesLocation']?.toString(), prefList.join(',')],
-                    );
-                    if (merged != null) {
-                      vMap['imagesLocation'] = merged;
-                      payload['imagesLocation'] = merged;
-                      final combined = <String>{
-                        ...merged.split(','),
-                        ...prefList.where((p) => !p.startsWith('http')),
-                      }.toList();
-                      await prefs.setStringList('vehicle_images_$vId', combined);
-                      await prefs.setStringList('pending_images_$vId', combined);
-                      _log('${op.opType}[${op.id}]: vehicle image upload ✅ SUCCESS -> $merged');
+                // 1. Vehicle images: only upload during sync for direct inspections.
+                if (op.opType == 'vehicleInspectDirect') {
+                  final vehicleList = payload['vehicleList'] as List?;
+                  if (vehicleList != null && vehicleList.isNotEmpty && vehicleList.first is Map) {
+                    final vMap = vehicleList.first as Map<String, dynamic>;
+                    final vId = vMap['vehicleId']?.toString() ?? payload['vehicleId']?.toString() ?? '';
+                    if (vId.isNotEmpty) {
+                      final prefList = prefs.getStringList('vehicle_images_$vId') ??
+                          prefs.getStringList('pending_images_$vId') ?? [];
+                      final merged = await _syncMergeVehicleImages(
+                        vehicleId: vId,
+                        sources: [vMap['imagesLocation']?.toString(), prefList.join(',')],
+                      );
+                      if (merged != null) {
+                        vMap['imagesLocation'] = merged;
+                        payload['imagesLocation'] = merged;
+                        final remoteOnly = _syncHttpUrls([merged]);
+                        await prefs.setStringList('vehicle_images_$vId', remoteOnly);
+                        await prefs.setStringList('pending_images_$vId', remoteOnly);
+                        _log('${op.opType}[${op.id}]: vehicle image upload ✅ SUCCESS -> $merged');
+                      }
                     }
                   }
                 }
 
-                // 2. Tyre images across tireList and inspectionList
+                // 2. Tyre images across tireList and inspectionList:
+                // Only upload to Tire/CreateImages (Master API) for direct
+                // inspections (vehicleInspectDirect). For Pending Approval
+                // (vehicleInspectApprovalTemp), keep local paths staged in
+                // SharedPreferences so Tire/CreateImages is only called upon
+                // Approval in IWVehicleInspectionScreen._onApprove().
                 final tireList = payload['tireList'] as List?;
                 final inspList = payload['inspectionList'] as List?;
                 final List<Map<String, dynamic>> allTireRecords = [
@@ -918,32 +929,48 @@ class ManualSyncService {
                   }
                   if (tIdInt == null || tIdInt <= 0) continue;
 
+                  final fromReal = prefs.getStringList('inspect_tire_images_$tIdInt') ?? [];
+                  final fromTemp = prefs.getStringList('inspect_tire_images_$rawTid') ?? [];
+                  final sNo = (tRecord['tireSerialNo'] ?? '').toString().trim();
+                  final fromSerial = sNo.isNotEmpty
+                      ? (prefs.getStringList('inspect_tire_images_$sNo') ?? [])
+                      : <String>[];
+
+                  if (op.opType == 'vehicleInspectApprovalTemp') {
+                    final staged = <String>{
+                      ...fromReal,
+                      ...fromTemp,
+                      ...fromSerial,
+                    }.where((e) => e.trim().isNotEmpty).toList();
+                    if (staged.isNotEmpty) {
+                      await prefs.setStringList('inspect_tire_images_$tIdInt', staged);
+                    }
+                    final remoteOnly = _syncHttpUrls([tRecord['imagesLocation']?.toString(), ...staged]).join(',');
+                    tRecord['imagesLocation'] = remoteOnly.isNotEmpty ? remoteOnly : null;
+                    continue;
+                  }
+
                   // same tyre appears in tireList AND inspectionList -> upload once
                   if (uploadedByTire.containsKey(tIdInt)) {
                     tRecord['imagesLocation'] = uploadedByTire[tIdInt];
                     continue;
                   }
 
-                  final fromReal = prefs.getStringList('inspect_tire_images_$tIdInt') ?? [];
-                  final fromTemp = prefs.getStringList('inspect_tire_images_$rawTid') ?? [];
                   final merged = await _syncMergeTyreImages(
                     tireId: tIdInt,
                     sources: [
                       tRecord['imagesLocation']?.toString(),
                       fromReal.join(','),
                       fromTemp.join(','),
+                      fromSerial.join(','),
                     ],
                   );
                   if (merged != null) {
                     tRecord['imagesLocation'] = merged;
                     uploadedByTire[tIdInt] = merged;
-                    final combined = <String>{
-                      ...merged.split(','),
-                      ...fromReal.where((p) => !p.startsWith('http')),
-                      ...fromTemp.where((p) => !p.startsWith('http')),
-                    }.toList();
-                    await prefs.setStringList('inspect_tire_images_$tIdInt', combined);
-                    await prefs.setStringList('inspect_tire_images_$rawTid', combined);
+                    final remoteOnly = _syncHttpUrls([merged]);
+                    await prefs.setStringList('inspect_tire_images_$tIdInt', remoteOnly);
+                    await prefs.setStringList('inspect_tire_images_$rawTid', remoteOnly);
                     _log('${op.opType}[${op.id}]: tyre image upload ✅ SUCCESS -> $merged');
                   }
                 }
@@ -973,6 +1000,8 @@ class ManualSyncService {
             } else {
               payload.remove('isPendingSync');
             }
+
+            OfflineHiveService.sanitizePayloadOriginalTread(payload);
 
             final apiBody =
             (op.opType == 'removeTyre' || op.opType == 'rotateTireRemove')
@@ -1881,21 +1910,21 @@ Future<String?> _syncMergeTyreImages({
 }) async {
   final local = _syncLocalFiles(sources);
   if (local.isEmpty) return null;
-  final res = await ImageUploadService.uploadTireImagesKeepingExisting(
+  final res = await ImageUploadService.uploadTireImages(
     tireId: tireId,
-    newImages: local,
-    existingUrls: _syncHttpUrls(sources),
+    images: local,
   );
   if (!res.success) {
     ApiLog.error('SYNC Tire/CreateImages', 'tireId=$tireId upload failed -> ${res.error}');
     return null;
   }
-  for (var i = 0; i < local.length; i++) {
-    if (i < res.urls.length) {
-      await LocalImageCache.associate(res.urls[i], local[i].path);
-    }
+  for (var i = 0; i < local.length && i < res.urls.length; i++) {
+    await LocalImageCache.associate(res.urls[i], local[i].path);
   }
-  return res.joined;
+  return <String>{
+    ..._syncHttpUrls(sources),
+    ...res.urls.map((e) => e.trim()).where((e) => e.startsWith('http')),
+  }.join(',');
 }
 
 /// Uploads the local vehicle photos (Vehicle/CreateImages) and merges them
